@@ -22,7 +22,10 @@ const RPC_TIMEOUT: Duration = Duration::from_secs(12);
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) enum PiEvent {
-    Text { block: u64, delta: String },
+    Text {
+        block: u64,
+        delta: String,
+    },
     AssistantMessageStarted,
     AssistantMessageEnded,
     ToolStarted {
@@ -301,7 +304,8 @@ impl Pi {
         self.proxy.cancel();
         if self.prompt_active {
             let _ = time::timeout(STOP_TIMEOUT, async {
-                self.call_with_events("clear_queue", json!({}), &mut emit).await?;
+                self.call_with_events("clear_queue", json!({}), &mut emit)
+                    .await?;
                 self.call_with_events("abort", json!({}), &mut emit).await?;
                 while self.prompt_active {
                     if let Some(event) = PiEvent::from_rpc(&self.read_event().await?) {
@@ -309,7 +313,8 @@ impl Pi {
                     }
                 }
                 Ok::<_, Problem>(())
-            }).await;
+            })
+            .await;
         }
         self.terminate().await
     }
@@ -333,7 +338,8 @@ impl Pi {
     }
 
     async fn call(&mut self, command: &str, arguments: Value) -> Result<Value, Problem> {
-        self.call_with_events(command, arguments, |_| async { Ok(()) }).await
+        self.call_with_events(command, arguments, |_| async { Ok(()) })
+            .await
     }
 
     async fn call_with_events<F>(

@@ -14569,7 +14569,10 @@ impl Input {
             .conversation(&id)
             .is_some_and(|conversation| conversation.status().is_in_progress())
         {
-            self.show_ephemeral_error_toast("The agent is stopping. Send the prompt after it stops.", ctx);
+            self.show_ephemeral_error_toast(
+                "The agent is stopping. Send the prompt after it stops.",
+                ctx,
+            );
         } else {
             self.show_ephemeral_error_toast(
                 "Open a new Local Agent conversation to send this prompt.",

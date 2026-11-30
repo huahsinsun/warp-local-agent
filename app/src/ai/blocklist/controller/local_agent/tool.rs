@@ -114,7 +114,9 @@ impl PiToolCall {
             (output, result.is_error)
         } else {
             (
-                format!("Pi stopped before reporting a result. The outcome is unknown.\n\n{partial_output}"),
+                format!(
+                    "Pi stopped before reporting a result. The outcome is unknown.\n\n{partial_output}"
+                ),
                 true,
             )
         };

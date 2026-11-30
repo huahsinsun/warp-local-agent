@@ -510,8 +510,10 @@ impl QueuedPromptsPanelView {
                 self.seed_row_states_for(conv_id, ctx);
             }
             ctx.notify();
-        } else if matches!(event, BlocklistAIHistoryEvent::UpdatedConversationStatus { .. })
-            && new_active.is_some_and(|id| self.is_local_agent(id, ctx))
+        } else if matches!(
+            event,
+            BlocklistAIHistoryEvent::UpdatedConversationStatus { .. }
+        ) && new_active.is_some_and(|id| self.is_local_agent(id, ctx))
         {
             self.update_send_now_availability(ctx);
             ctx.notify();
@@ -730,11 +732,14 @@ impl QueuedPromptsPanelView {
     fn waiting_for_local_agent(&self, ctx: &AppContext) -> bool {
         self.active_conversation_id
             .and_then(|id| BlocklistAIHistoryModel::as_ref(ctx).conversation(&id))
-            .is_some_and(|conversation| conversation.driver().is_local_agent() && conversation.status().is_in_progress())
+            .is_some_and(|conversation| {
+                conversation.driver().is_local_agent() && conversation.status().is_in_progress()
+            })
     }
 
     fn is_local_agent(&self, id: AIConversationId, ctx: &AppContext) -> bool {
-        BlocklistAIHistoryModel::as_ref(ctx).conversation(&id)
+        BlocklistAIHistoryModel::as_ref(ctx)
+            .conversation(&id)
             .is_some_and(|conversation| conversation.driver().is_local_agent())
     }
 }

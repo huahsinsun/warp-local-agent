@@ -1522,7 +1522,9 @@ impl RequestedCommandView {
 
     fn is_local_pi_tool(&self, app: &AppContext) -> bool {
         self.action_type.is_mcp_tool()
-            && self.block_model.conversation(app)
+            && self
+                .block_model
+                .conversation(app)
                 .is_some_and(|conversation| conversation.driver().is_local_agent())
     }
 

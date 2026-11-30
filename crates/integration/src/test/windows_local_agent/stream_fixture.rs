@@ -38,7 +38,9 @@ pub fn test_windows_local_agent_stream_interruption() -> Builder {
         .with_header("content-type", "text/event-stream")
         .with_chunked_body(|writer| {
             writer.write_all(sse_chunk(json!({"role": "assistant"}), None).as_bytes())?;
-            Err(io::Error::other("The model fixture dropped the SSE connection"))
+            Err(io::Error::other(
+                "The model fixture dropped the SSE connection",
+            ))
         })
         .expect(1)
         .create();
@@ -71,34 +73,57 @@ pub fn test_windows_local_agent_stream_interruption() -> Builder {
                 .with_typed_characters(&[RUN])
                 .with_keystrokes(&["ctrl-shift-enter"])
                 .set_timeout(Duration::from_secs(25))
-                .add_named_assertion("Pi has delivered the streaming assistant text", assert_streaming_agent_text(STREAMING))
-                .add_named_assertion("The tool has no side effect while its arguments are incomplete", |_, _| {
-                    if fixture_project().join("tool-effects.txt").exists() {
-                        AssertionOutcome::immediate_failure("Found the tool's file before all arguments arrived".to_owned())
-                    } else {
-                        AssertionOutcome::Success
-                    }
-                }),
+                .add_named_assertion(
+                    "Pi has delivered the streaming assistant text",
+                    assert_streaming_agent_text(STREAMING),
+                )
+                .add_named_assertion(
+                    "The tool has no side effect while its arguments are incomplete",
+                    |_, _| {
+                        if fixture_project().join("tool-effects.txt").exists() {
+                            AssertionOutcome::immediate_failure(
+                                "Found the tool's file before all arguments arrived".to_owned(),
+                            )
+                        } else {
+                            AssertionOutcome::Success
+                        }
+                    },
+                ),
         )
         .with_step(
-            new_step_with_default_assertions("Release the tool arguments and interrupt the next model stream")
-                .with_action(move |_, _, _| { release_args.send(()).unwrap(); })
-                .set_timeout(Duration::from_secs(30))
-                .add_named_assertion("The panel reports the interrupted model connection", assert_active_agent_error_contains("model endpoint is unreachable"))
-                .add_named_assertion("The completed shell command ran exactly once", |_, _| assert_single_effect()),
+            new_step_with_default_assertions(
+                "Release the tool arguments and interrupt the next model stream",
+            )
+            .with_action(move |_, _, _| {
+                release_args.send(()).unwrap();
+            })
+            .set_timeout(Duration::from_secs(30))
+            .add_named_assertion(
+                "The panel reports the interrupted model connection",
+                assert_active_agent_error_contains("model endpoint is unreachable"),
+            )
+            .add_named_assertion("The completed shell command ran exactly once", |_, _| {
+                assert_single_effect()
+            }),
         )
         .with_step(
             new_step_with_default_assertions("Continue explicitly after the interruption")
                 .with_typed_characters(&[NEXT])
                 .with_keystrokes(&["enter"])
                 .set_timeout(Duration::from_secs(30))
-                .add_named_assertion("The explicit follow-up receives a reply", assert_any_exchange_text(|text| text.contains(REPLY)))
+                .add_named_assertion(
+                    "The explicit follow-up receives a reply",
+                    assert_any_exchange_text(|text| text.contains(REPLY)),
+                )
                 .add_named_assertion("The completed command was never replayed", move |_, _| {
                     let _keep_server_alive = &server;
                     if first.matched() && interrupted.matched() && continued.matched() {
                         assert_single_effect()
                     } else {
-                        AssertionOutcome::immediate_failure("Unexpected number of initial, continuation, or recovery requests".to_owned())
+                        AssertionOutcome::immediate_failure(
+                            "Unexpected number of initial, continuation, or recovery requests"
+                                .to_owned(),
+                        )
                     }
                 }),
         )
