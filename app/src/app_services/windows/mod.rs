@@ -82,7 +82,10 @@ pub(super) fn init(_ctx: &mut AppContext) {
     }
     #[cfg(feature = "release_bundle")]
     _ctx.add_singleton_model(SingleInstanceManager::new);
-    if !ChannelState::is_accountless() || ChannelState::data_profile().is_none() {
+    // The Local Agent installer owns this registration, including uninstall cleanup.
+    if !ChannelState::is_windows_local_agent()
+        && (!ChannelState::is_accountless() || ChannelState::data_profile().is_none())
+    {
         register_uri_handler();
     }
 }

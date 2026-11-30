@@ -684,7 +684,7 @@ fn task_env_vars_for_harness_name(
     }
 
     let cli_path = std::env::current_exe()
-        .unwrap_or_else(|_| ChannelState::channel().cli_command_name().into());
+        .unwrap_or_else(|_| ChannelState::cli_command_name().into());
     insert_task_env_var_names(&mut env_vars, &[OZ_CLI_ENV, WARP_CLI_ENV], &cli_path);
     // The harness name is only consumed by child orchestration telemetry when the child
     // CLI emits `run message *` events.

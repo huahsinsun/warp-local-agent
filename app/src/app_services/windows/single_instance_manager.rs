@@ -44,8 +44,16 @@ impl Drop for MutexHandle {
 static SOLE_INSTANCE_MUTEX: LazyLock<Mutex<Result<Option<MutexHandle>, Error>>> =
     LazyLock::new(|| Mutex::new(try_create_mutex()));
 
+fn instance_namespace() -> String {
+    if ChannelState::is_windows_local_agent() {
+        ChannelState::app_id().application_name().to_owned()
+    } else {
+        format!("Warp{:?}", ChannelState::channel())
+    }
+}
+
 pub(super) fn uri_named_pipe_name() -> String {
-    format!("Warp{:?}_URI_CHANNEL", ChannelState::channel())
+    format!("{}_URI_CHANNEL", instance_namespace())
 }
 
 fn try_create_mutex() -> Result<Option<MutexHandle>, Error> {
@@ -57,7 +65,7 @@ fn try_create_mutex() -> Result<Option<MutexHandle>, Error> {
     // NOTE: This lock name must stay in sync with `AppMutexName` in
     // `script/windows/windows-installer.iss`, which the installer uses to detect whether Warp is
     // running.
-    let name = format!("Local\\Warp{:?}_SingleInstance", ChannelState::channel())
+    let name = format!("Local\\{}_SingleInstance", instance_namespace())
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect::<Vec<u16>>();

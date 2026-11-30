@@ -11,7 +11,7 @@ Param (
     [ValidateSet('app', 'tui', 'cli')]
     [String]$ARTIFACT = 'app',
 
-    [ValidateSet('local', 'dev', 'preview', 'stable', 'oss')]
+    [ValidateSet('local', 'dev', 'preview', 'stable', 'oss', 'local-agent')]
     [String]$CHANNEL = 'dev',
 
     [Alias('release-tag')]
@@ -35,6 +35,10 @@ Param (
     [Alias('sign-tool-cmd')]
     [String]$SIGN_TOOL_CMD = ''
 )
+
+if ($CHANNEL -eq 'local-agent' -and $ARTIFACT -ne 'app') {
+    throw 'The local-agent channel supports only the Windows desktop app.'
+}
 
 if ($RELEASE_TAG) {
     $env:GIT_RELEASE_TAG = $RELEASE_TAG
@@ -106,6 +110,8 @@ $CARGO_TARGET_DIR = $WORKSPACE_ROOT_DIR + '\target'
 $WINDOWS_INSTALLER_DIR = $WORKSPACE_ROOT_DIR + '\script\windows'
 $IS_TUI = $ARTIFACT -eq 'tui'
 $IS_CLI = $ARTIFACT -eq 'cli'
+$IS_LOCAL_AGENT = $CHANNEL -eq 'local-agent'
+$ASSET_CHANNEL = if ($IS_LOCAL_AGENT) { 'oss' } else { $CHANNEL }
 
 if ($DEBUG_BUILD) {
     $CARGO_PROFILE = 'dev'
@@ -161,6 +167,11 @@ if ("$CHANNEL" -eq 'local') {
     # The OSS channel does not ship Sentry, so drop the crash_reporting feature
     # (which would otherwise pull in the Sentry SDK as a dependency).
     $FEATURES = 'release_bundle,gui'
+} elseif ($IS_LOCAL_AGENT) {
+    $WARP_BIN = 'warp-local-agent'
+    $BINARY_NAME = 'warp-local-agent.exe'
+    $APP_NAME = 'WarpLocalAgent'
+    $FEATURES = 'release_bundle,local_agent_edition'
 }
 
 if ($IS_TUI) {
@@ -215,7 +226,7 @@ $BUNDLE_ID = "dev.warp.$APP_NAME"
 $INSTALLER_OUTPUT_DIR = "$WINDOWS_INSTALLER_DIR\Output"
 $INSTALLER_NAME = "$($APP_NAME)$($FILE_ENDING)"
 $INSTALLER_PATH = "$($INSTALLER_OUTPUT_DIR)\$($INSTALLER_NAME).exe"
-$PDB_BASENAME = if ($IS_TUI) {
+$PDB_BASENAME = if ($IS_TUI -or $IS_LOCAL_AGENT) {
     # rustc normalizes hyphens to underscores in crate names, and MSVC uses
     # that normalized crate name for the PDB even though Cargo exposes the
     # executable under its original hyphenated target name.
@@ -239,11 +250,17 @@ if ($DEBUG_BUILD) {
     $env:CARGO_FULL_PROFILE = $CARGO_PROFILE
 }
 
+if ($CHECK_ONLY -or -not $SKIP_BUILD_BINARY) {
+    $env:CARGO_BIN_NAME = $ASSET_CHANNEL
+    $env:WARP_APP_NAME = $APP_NAME
+}
+$CargoLockArgs = @(if ($IS_LOCAL_AGENT) { '--locked' })
+
 # If we only want to check that compilation will succeed, perform the checks
 # then exit.  We use this script to invoke `cargo check` to ensure that we are
 # using the same feature flags and profile that we would be using in production.
 if ($CHECK_ONLY) {
-    cargo check -p $CARGO_PACKAGE --profile "$CARGO_PROFILE" --bin "$WARP_BIN" --features "$FEATURES" --target $PLATFORM_TARGET
+    cargo check @CargoLockArgs -p $CARGO_PACKAGE --profile "$CARGO_PROFILE" --bin "$WARP_BIN" --features "$FEATURES" --target $PLATFORM_TARGET
     if (-Not $?) {
         Write-Error "Failed to verify Warp $WARP_BIN compilation with profile $CARGO_PROFILE"
         exit 1
@@ -253,9 +270,7 @@ if ($CHECK_ONLY) {
 
 if (-Not $SKIP_BUILD_BINARY) {
     Write-Output "Building Warp for channel $CHANNEL and bundle id $BUNDLE_ID"
-    $env:CARGO_BIN_NAME = $CHANNEL
-    $env:WARP_APP_NAME = $APP_NAME
-    cargo build -p $CARGO_PACKAGE --profile "$CARGO_PROFILE" --bin "$WARP_BIN" --features "$FEATURES" --target $PLATFORM_TARGET
+    cargo build @CargoLockArgs -p $CARGO_PACKAGE --profile "$CARGO_PROFILE" --bin "$WARP_BIN" --features "$FEATURES" --target $PLATFORM_TARGET
     if (-Not $?) {
         Write-Error "Failed to build Warp $WARP_BIN binary with profile $CARGO_PROFILE"
         exit 1
@@ -300,7 +315,7 @@ if ($env:SKIP_SETTINGS_SCHEMA -ne '1' -and -not $env:SETTINGS_SCHEMA_EXECUTABLE 
 }
 $BUNDLED_RESOURCES_DIR = "$CARGO_TARGET_OUTPUT_DIR\resources"
 Write-Output 'Preparing bundled resources...'
-& "$WINDOWS_INSTALLER_DIR\prepare_bundled_resources.ps1" -DestinationDir "$BUNDLED_RESOURCES_DIR" -Channel "$CHANNEL"
+& "$WINDOWS_INSTALLER_DIR\prepare_bundled_resources.ps1" -DestinationDir "$BUNDLED_RESOURCES_DIR" -Channel "$ASSET_CHANNEL"
 if (-Not $?) {
     Write-Error 'Failed to prepare bundled resources'
     exit 1
@@ -385,6 +400,6 @@ if ($env:GITHUB_ACTIONS -eq 'true') {
     Write-Output '::echo::off'
 }
 
-if ($IS_TUI) {
+if ($IS_TUI -or $IS_LOCAL_AGENT) {
     Write-Output "Application installer: $INSTALLER_PATH"
 }

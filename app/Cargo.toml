@@ -23,6 +23,12 @@ path = "src/bin/oss.rs"
 test = false
 
 [[bin]]
+name = "warp-local-agent"
+path = "src/bin/local_agent.rs"
+required-features = ["local_agent_edition"]
+test = false
+
+[[bin]]
 name = "warp"
 path = "src/bin/local.rs"
 test = false
@@ -842,6 +848,7 @@ remote_codebase_indexing = ["full_source_code_embedding"]
 # the bundle script, and can be used to conditionally enable functionality
 # accordingly.
 release_bundle = ["rust-embed/debug-embed", "warp_core/release_bundle"]
+local_agent_edition = ["gui"]
 render_agent_mode_output_markdown = []
 render_continuous_block_selections_with_single_border = []
 richtext_multiselect = []

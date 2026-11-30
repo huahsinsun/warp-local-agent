@@ -20,8 +20,21 @@
   #define TargetProfileDir "target\release-lto-debug_assertions"
 #endif
 #define AssetsDir "..\..\app\assets\windows"
+#define LocalAgentEdition (ReleaseChannel == "local-agent")
+#if LocalAgentEdition
+  #define AssetChannel "oss"
+  #define AppUriScheme "warplocalagent"
+  #define LaunchFlags "postinstall runhidden nowait skipifsilent"
+#else
+  #define AssetChannel ReleaseChannel
+  #define AppUriScheme MyAppName
+  #define LaunchFlags "postinstall runhidden nowait"
+#endif
 
 // The mutex name must match what the Rust app creates in single_instance_manager.rs:
+#if LocalAgentEdition
+#define AppMutexName "Local\WarpLocalAgent_SingleInstance"
+#else
 #define ChannelPascalCase \
   (ReleaseChannel == "stable") ? "Stable" : \
   ((ReleaseChannel == "dev") ? "Dev" : \
@@ -31,6 +44,7 @@
   ((ReleaseChannel == "oss") ? "Oss" : \
   "Unknown")))))
 #define AppMutexName "Local\Warp" + ChannelPascalCase + "_SingleInstance"
+#endif
 
 
 [Setup]
@@ -51,16 +65,26 @@ ArchitecturesInstallIn64BitMode={#Arch}
 DisableProgramGroupPage=yes
 ; The following line defaults the installer to use non administrative install mode (install for current user only).
 PrivilegesRequired=lowest
+#if LocalAgentEdition
+PrivilegesRequiredOverridesAllowed=commandline
+#else
 ; Allow the user to choose administrative install mode (install for all users).
 PrivilegesRequiredOverridesAllowed=dialog
+#endif
 OutputBaseFilename={#OutputName}
 Compression=lzma
 SolidCompression=yes
 WizardStyle=modern
 WizardSmallImageFile="installer-images\warp-logo.bmp"
 WizardImageFile="installer-images\warp-banner.bmp"
-SetupIconFile="..\..\app\channels\{#ReleaseChannel}\icon\no-padding\icon.ico"
+SetupIconFile="..\..\app\channels\{#AssetChannel}\icon\no-padding\icon.ico"
 UninstallDisplayIcon="{app}\icon.ico"
+#if LocalAgentEdition
+; Local Agent uses manual upgrades and requires its windows to be closed first.
+CloseApplications=no
+AppMutex={#AppMutexName}
+ChangesAssociations=yes
+#else
 ; Force close previous Warp if it hasn't shut down yet.
 ; In the update flow we already warn the user if they have something running and make them confirm
 ; before running this installer. Therefore, we are good to force close Warp without fear of losing
@@ -71,6 +95,7 @@ CloseApplications=force
 ; For manual installs: if Warp is running, show a dialog prompting the user to close it
 ; before Setup proceeds. Returned empty for background updates so the check is skipped.
 AppMutex={code:GetAppMutex}
+#endif
 SetupMutex={#AppMutexName}Setup
 ; Version 1809 / Build 18362 is required for ConPTY. See https://github.com/microsoft/vscode-docs/blob/9d736b662fdde3fed17d8bc2ed70bfea4ae20636/docs/supporting/troubleshoot-terminal-launch.md?plain=1#L66/
 MinVersion=10.0.18362
@@ -98,7 +123,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#TargetProfileDir}\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#AssetsDir}\{#Arch}\conpty.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#AssetsDir}\{#Arch}\OpenConsole.exe"; DestDir: "{app}\{#Arch}"; Flags: ignoreversion
-Source: "..\..\app\channels\{#ReleaseChannel}\icon\no-padding\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\app\channels\{#AssetChannel}\icon\no-padding\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#AssetsDir}\{#Arch}\vcruntime140.dll"; DestDir: "{app}"
 Source: "{#AssetsDir}\{#Arch}\vcruntime140_1.dll"; DestDir: "{app}"
 Source: "{#AssetsDir}\{#Arch}\msvcp140.dll"; DestDir: "{app}"
@@ -111,28 +136,38 @@ Source: "{#TargetProfileDir}\resources\*"; DestDir: "{app}\resources"; Flags: ig
 Root: HKCU; Subkey: "SOFTWARE\Warp.dev\{#MyAppName}"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "SOFTWARE\Warp.dev\{#MyAppName}"; ValueType: string; ValueName: "InstallationPath"; ValueData: "{app}\{#MyAppExeName}"; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\{#MyAppExeName}"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName}"; Flags: uninsdeletekey
+#if LocalAgentEdition
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "{#MyAppName}"; Flags: dontcreatekey uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\{#AppUriScheme}"; ValueType: string; ValueData: "{#MyAppName}"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\{#AppUriScheme}"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\{#AppUriScheme}\shell\open\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
+#endif
 ; cleanup "Open Warp Here" registry entries
 Root: HKA; Subkey: "Software\Classes\Directory\shell\{#MyAppName}"; Flags: deletekey
 Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\{#MyAppName}"; Flags: deletekey
 ; Add "Open Warp in new tab" to directory context menu
 Root: HKA; Subkey: "Software\Classes\Directory\shell\{#MyAppName}Tab"; ValueType: string; ValueName: ""; ValueData: "Open {#MyAppName} in new tab"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\Directory\shell\{#MyAppName}Tab"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\icon.ico"
-Root: HKA; Subkey: "Software\Classes\Directory\shell\{#MyAppName}Tab\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""{#MyAppName}://action/new_tab?path=%1"""
+Root: HKA; Subkey: "Software\Classes\Directory\shell\{#MyAppName}Tab\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""{#AppUriScheme}://action/new_tab?path=%1"""
 ; Add "Open Warp in new tab" to directory background context menu
 Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\{#MyAppName}Tab"; ValueType: string; ValueName: ""; ValueData: "Open {#MyAppName} in new tab"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\{#MyAppName}Tab"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\icon.ico"
-Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\{#MyAppName}Tab\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""{#MyAppName}://action/new_tab?path=%V"""
+Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\{#MyAppName}Tab\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""{#AppUriScheme}://action/new_tab?path=%V"""
 ; Add "Open Warp in new window" to directory context menu
 Root: HKA; Subkey: "Software\Classes\Directory\shell\{#MyAppName}Window"; ValueType: string; ValueName: ""; ValueData: "Open {#MyAppName} in new window"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\Directory\shell\{#MyAppName}Window"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\icon.ico"
-Root: HKA; Subkey: "Software\Classes\Directory\shell\{#MyAppName}Window\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""{#MyAppName}://action/new_window?path=%1"""
+Root: HKA; Subkey: "Software\Classes\Directory\shell\{#MyAppName}Window\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""{#AppUriScheme}://action/new_window?path=%1"""
 ; Add "Open Warp in new window" to directory background context menu
 Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\{#MyAppName}Window"; ValueType: string; ValueName: ""; ValueData: "Open {#MyAppName} in new window"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\{#MyAppName}Window"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\icon.ico"
-Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\{#MyAppName}Window\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""{#MyAppName}://action/new_window?path=%V"""
+Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\{#MyAppName}Window\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""{#AppUriScheme}://action/new_window?path=%V"""
 
 [Tasks]
+#if LocalAgentEdition
+Name: addToPath; Description: "Add Warp Local Agent to PATH"; Flags: unchecked
+#else
 Name: addToPath; Description: "Add Warp to PATH"
+#endif
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{userappdata}\warp\{#MyAppName}"
@@ -144,9 +179,10 @@ Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFile
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\icon.ico"; AppUserModelID: "dev.warp.{#MyAppName}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: postinstall runhidden nowait
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: {#LaunchFlags}
 
 [Code]
+#if !LocalAgentEdition
 function IsNotStable(): Boolean;
 begin
 #if ReleaseChannel == "stable"
@@ -175,6 +211,7 @@ begin
   else
     Result := '{#AppMutexName}';
 end;
+#endif
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
@@ -182,9 +219,12 @@ var
   CmdScriptName: string;
   CmdScriptPath: string;
   CmdScriptContent: string;
+#if !LocalAgentEdition
   WaitCounter: Integer;
   ResultCode: Integer;
+#endif
 begin
+#if !LocalAgentEdition
   { Background update: the installer was launched while Warp was still running.
     We passed /NOCLOSEAPPLICATIONS so Inno won't kill it. Wait here - before any
     files are touched - for Warp to release its single-instance mutex, which
@@ -229,6 +269,7 @@ begin
       end;
     end;
   end;
+#endif
 
   { After a successful install, write a helper script for running the Warp CLI. }
   { We use this to add a "warp-" prefix (e.g. "warp-preview.cmd" vs. "preview.exe") }
@@ -241,12 +282,13 @@ begin
     if not DirExists(BinDir) then
       CreateDir(BinDir);
 
-    { Determine the channel-specific script name.  These values must match
-      `Channel::cli_command_name` in the Rust source. }
+    { The wrapper name must match `ChannelState::cli_command_name` in Rust. }
 #if ReleaseChannel == "stable"
     CmdScriptName := 'oz.cmd'
 #elif ReleaseChannel == "oss"
     CmdScriptName := 'warp-oss.cmd';
+#elif LocalAgentEdition
+    CmdScriptName := 'warp-local-agent.cmd';
 #else
     CmdScriptName := 'oz-{#ReleaseChannel}.cmd';
 #endif

@@ -64,6 +64,20 @@ fn test_gui_app_id_maps_oss_tui_to_oss_gui() {
     assert_eq!(gui_app_id.to_string(), "dev.warp.WarpOss");
 }
 
+#[cfg(windows)]
+#[test]
+fn test_local_agent_gui_uses_its_own_config_directory() {
+    let app_id = AppId::new("dev", "warp", "WarpLocalAgent");
+    let dirs = project_dirs_for_app_id(gui_app_id_for_channel(Channel::Oss, app_id), None)
+        .expect("GUI directories should resolve");
+    let local_app_data = dirs::config_local_dir().expect("Windows LocalAppData should resolve");
+
+    assert_eq!(
+        dirs.config_local_dir(),
+        local_app_data.join(r"warp\WarpLocalAgent\config")
+    );
+}
+
 #[test]
 fn test_gui_config_and_mcp_paths_resolve_explicit_sources() {
     let home_dir = home_dir().expect("Should be able to compute home directory");

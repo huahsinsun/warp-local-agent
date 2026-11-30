@@ -13,6 +13,9 @@ use crate::channel::config::{
 };
 use crate::features::FeatureFlag;
 
+#[cfg(windows)]
+const WINDOWS_LOCAL_AGENT_APP_NAME: &str = "WarpLocalAgent";
+
 lazy_static! {
     static ref CHANNEL_STATE: Mutex<ChannelState> = Mutex::new(ChannelState::init());
 }
@@ -75,6 +78,26 @@ impl ChannelState {
         }
     }
 
+    #[cfg(windows)]
+    pub fn windows_local_agent() -> Self {
+        let mut state = Self::init();
+        state.config.app_id = AppId::new("dev", "warp", WINDOWS_LOCAL_AGENT_APP_NAME);
+        state.config.logfile_name = "warp-local-agent.log".into();
+        state.select_accountless();
+        state
+    }
+
+    pub fn is_windows_local_agent() -> bool {
+        #[cfg(windows)]
+        {
+            CHANNEL_STATE.lock().config.app_id.application_name() == WINDOWS_LOCAL_AGENT_APP_NAME
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
     pub fn with_additional_features(mut self, overrides: &[FeatureFlag]) -> Self {
         self.additional_features.extend(overrides);
         self
@@ -86,13 +109,16 @@ impl ChannelState {
 
     /// Selects the local desktop startup path before creating app services.
     pub fn enable_accountless() {
-        let mut state = CHANNEL_STATE.lock();
-        state.accountless = true;
-        state.config.telemetry_config = None;
-        state.config.crash_reporting_config = None;
-        state.config.autoupdate_config = None;
-        state.config.mcp_static_config = None;
-        state.config.server_config.iap_config = None;
+        CHANNEL_STATE.lock().select_accountless();
+    }
+
+    fn select_accountless(&mut self) {
+        self.accountless = true;
+        self.config.telemetry_config = None;
+        self.config.crash_reporting_config = None;
+        self.config.autoupdate_config = None;
+        self.config.mcp_static_config = None;
+        self.config.server_config.iap_config = None;
     }
 
     pub fn is_accountless() -> bool {
@@ -435,7 +461,19 @@ impl ChannelState {
             .cloned()
     }
 
+    pub fn cli_command_name() -> &'static str {
+        if Self::is_windows_local_agent() {
+            "warp-local-agent"
+        } else {
+            Self::channel().cli_command_name()
+        }
+    }
+
     pub fn url_scheme() -> &'static str {
+        if Self::is_windows_local_agent() {
+            return "warplocalagent";
+        }
+
         match Self::channel() {
             Channel::Stable => "warp",
             Channel::Preview => "warppreview",

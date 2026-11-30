@@ -484,7 +484,7 @@ pub(crate) fn build_bundled_skill_context(
         ),
         (
             "warp_cli_binary_name".to_owned(),
-            ChannelState::channel().cli_command_name().to_owned(),
+            ChannelState::cli_command_name().to_owned(),
         ),
         (
             "warpctrl_binary_name".to_owned(),

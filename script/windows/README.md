@@ -58,6 +58,47 @@ The following constants can be overwritten:
 2. Click the "compile" button. This will generate an installer executable in a directory called `Output` at the same level as this script.
 2. To run the installer, click the "run" button in Inno Setup.
 
+## Build Warp Local Agent for Windows x64
+
+Run from the repository root in PowerShell 7 on Windows x64. Install the Rust
+toolchain pinned in `rust-toolchain.toml`, the MSVC C++ build tools and Windows
+SDK, Git for Windows, CMake, Protobuf, and LLVM. Set `LIBCLANG_PATH` to the
+directory containing `libclang.dll` if it is outside the system search path.
+Put `cargo-about` 0.8.4 and `ISCC.exe` on `PATH`.
+
+```powershell
+git rev-parse HEAD
+rustc -vV
+cargo about --version
+
+$version = 'v0.2026.11.30.00.01.oss_00'
+# The compiler logs its version when compiling the installer.
+.\script\windows\bundle.ps1 -ARTIFACT app -CHANNEL local-agent -ARCH x64 -RELEASE_TAG $version
+Get-FileHash -Algorithm SHA256 -LiteralPath .\Cargo.lock, .\script\windows\Output\WarpLocalAgentSetup.exe
+```
+
+The bundler builds `warp-local-agent.exe` with the `rlto` profile and `Cargo.lock`,
+generates the settings schema with that executable, and uses the OSS resources
+to produce `script\windows\Output\WarpLocalAgentSetup.exe`. Use a new release tag
+for each upgrade build and save each installer with its tag and checksum before
+building the next one. To rerun only the installer stage for a built binary,
+set `SETTINGS_SCHEMA_EXECUTABLE` to the built executable and pass
+`-SKIP_BUILD_BINARY` with the original architecture, profile and tag.
+
+Setup defaults to a per-user install under
+`%LOCALAPPDATA%\Programs\WarpLocalAgent`. It registers `warplocalagent://` and
+installs `bin\warp-local-agent.cmd`. The PATH task is optional. For unattended
+installation, pass `/CURRENTUSER /SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`.
+Close Warp Local Agent before running the upgrade or uninstalling it. Use the
+**WarpLocalAgent** entry in Windows Installed apps to uninstall the edition.
+
+The app uses `HKCU\Software\Warp.dev\WarpLocalAgent` for native preferences,
+`%LOCALAPPDATA%\warp\WarpLocalAgent` for the SQLite database and local Agent
+state, and `%USERPROFILE%\.warp-local-agent` for user-authored Warp files. Keep
+any Local Agent sessions you want to retain before uninstalling, which removes
+the edition's AppData. Windows and WSL Pi installations and manual Pi sessions
+live in their own locations.
+
 
 ## Using icons
 

@@ -15164,7 +15164,7 @@ impl TerminalView {
         block_completed: &UserBlockCompleted,
         ctx: &mut ViewContext<Self>,
     ) {
-        let cli_name = ChannelState::channel().cli_command_name();
+        let cli_name = ChannelState::cli_command_name();
         let is_env_create = {
             let cmd = block_completed.command.get_with(|compute| {
                 let model = self.model.lock();

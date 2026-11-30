@@ -71,6 +71,10 @@ pub fn home_dir() -> Option<PathBuf> {
 }
 
 fn base_warp_config_dir_name() -> String {
+    if ChannelState::is_windows_local_agent() {
+        return format!("{WARP_CONFIG_DIR}-local-agent");
+    }
+
     match ChannelState::channel() {
         // Preview shares the same directory as Stable for backward
         // compatibility — existing users already have config in `.warp`.
@@ -173,13 +177,10 @@ pub fn data_dir() -> PathBuf {
 /// `WarpOss`.
 #[cfg(any(not(target_os = "macos"), test))]
 fn gui_app_id_for_channel(channel: Channel, current_app_id: AppId) -> AppId {
-    match channel {
-        Channel::Oss => AppId::new("dev", "warp", "WarpOss"),
-        Channel::Stable
-        | Channel::Preview
-        | Channel::Dev
-        | Channel::Integration
-        | Channel::Local => current_app_id,
+    if channel == Channel::Oss && current_app_id.application_name() == "WarpTui" {
+        AppId::new("dev", "warp", "WarpOss")
+    } else {
+        current_app_id
     }
 }
 
