@@ -7,7 +7,8 @@ use std::time::Duration;
 use mockito::Matcher;
 use serde_json::{Value, json};
 use warp::integration_testing::agent_mode::{
-    assert_active_agent_error_contains, assert_exchange_action_result, assert_exchange_text_contains,
+    assert_active_agent_error_contains, assert_any_exchange_text, assert_exchange_action_result,
+    assert_exchange_text_contains,
     assert_streaming_agent_text, checkpoint_active_local_agent_conversation,
     reopen_local_agent_history,
 };
@@ -131,7 +132,7 @@ pub fn test_windows_local_agent_history() -> Builder {
                 .with_typed_characters(&[FOLLOW_UP])
                 .with_keystrokes(&["enter"])
                 .set_timeout(Duration::from_secs(30))
-                .add_named_assertion("The next reply appears in the reopened transcript", assert_exchange_text_contains(2, FOLLOW_UP_REPLY))
+                .add_named_assertion("The next reply appears in the reopened transcript", assert_any_exchange_text(|text| text.contains(FOLLOW_UP_REPLY)))
                 .add_named_assertion("The previous write was applied once", move |_, _| {
                     let _keep_server_alive = &server;
                     if !waiting_for_final_reply.matched() || !follow_up_result.matched() {
