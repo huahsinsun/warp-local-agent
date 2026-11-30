@@ -188,7 +188,7 @@ fn describe(state: &State, environment: &ModelEnvironment) -> String {
     match &state.status {
         Status::Unchecked => "Waiting for an idle Pi installation.".to_owned(),
         Status::Checking => {
-            if store(environment).try_lease(false).is_ok_and(|lock| lock.is_none()) {
+            if store(environment).try_lease(true).is_ok_and(|lock| lock.is_none()) {
                 "Checking and verifying Pi…".to_owned()
             } else {
                 "The previous Pi update was interrupted. Retry to recheck the installation.".to_owned()
