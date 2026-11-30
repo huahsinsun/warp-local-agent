@@ -252,6 +252,12 @@ impl TerminalView {
             self.ai_controller.update(ctx, |controller, ctx| {
                 controller.bind_local_agent_conversation(conversation_id, ctx);
             });
+        }
+        #[cfg(windows)]
+        if BlocklistAIHistoryModel::as_ref(ctx)
+            .conversation(&conversation_id)
+            .is_some_and(|conversation| conversation.driver().is_local_agent())
+        {
             self.set_ai_input_mode_with_query(None, ctx);
         }
 
