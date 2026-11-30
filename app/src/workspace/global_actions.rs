@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use ::settings::ToggleableSetting;
+use warp_core::channel::ChannelState;
 use warp_core::execution_mode::AppExecutionMode;
 use warp_errors::report_error;
 use warp_graphql::mutations::create_anonymous_user::AnonymousUserType;
@@ -182,6 +183,9 @@ fn toggle_debug_network_status(_: &(), ctx: &mut AppContext) {
 }
 
 fn create_anonymous_user(_: &(), ctx: &mut AppContext) {
+    if ChannelState::is_accountless() {
+        return;
+    }
     log::info!("Creating anonymous user");
     let anonymous_user_type = AnonymousUserType::NativeClientAnonymousUser;
     let auth_client =

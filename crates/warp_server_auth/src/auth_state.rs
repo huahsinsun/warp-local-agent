@@ -50,13 +50,17 @@ pub struct AuthState {
 }
 
 impl AuthState {
-    fn new(ctx: &AppContext) -> Self {
+    fn new(anonymous_id: Uuid) -> Self {
         Self {
             user: RwLock::new(None),
-            anonymous_id: get_or_create_anonymous_id(ctx),
+            anonymous_id,
             needs_reauth: AtomicBool::new(false),
             credentials: RwLock::new(None),
         }
+    }
+
+    pub fn initialize_accountless() -> Self {
+        Self::new(Uuid::new_v4())
     }
     #[cfg(any(
         test,
@@ -89,12 +93,7 @@ impl AuthState {
     }
     #[cfg(any(test, feature = "test-util"))]
     pub fn new_logged_out_for_test() -> Self {
-        Self {
-            user: RwLock::new(None),
-            anonymous_id: Uuid::new_v4(),
-            needs_reauth: AtomicBool::new(false),
-            credentials: RwLock::new(None),
-        }
+        Self::new(Uuid::new_v4())
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -117,7 +116,7 @@ impl AuthState {
     /// 3. Persisted user from secure storage
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     pub fn initialize(ctx: &AppContext) -> Self {
-        let state = Self::new(ctx);
+        let state = Self::new(get_or_create_anonymous_id(ctx));
 
         if Self::should_use_test_user() {
             state.set_user(Some(User::test()));
@@ -170,7 +169,7 @@ impl AuthState {
     /// is skipped because an explicit credential takes precedence over secure
     /// storage.
     pub fn initialize_for_credential_validation(ctx: &AppContext) -> Self {
-        let state = Self::new(ctx);
+        let state = Self::new(get_or_create_anonymous_id(ctx));
 
         if Self::should_use_test_user() {
             state.set_user(Some(User::test()));

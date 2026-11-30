@@ -6,6 +6,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use settings::macros::{define_settings_group, maybe_define_setting, register_settings_events};
 use settings::{RespectUserSyncSetting, Setting, SupportedPlatforms, SyncToCloud};
+use warp_core::channel::ChannelState;
 use warp_core::features::FeatureFlag;
 use warp_errors::{report_error, report_if_error};
 use warp_graphql::mutations::update_user_settings::UpdateUserSettingsInput;
@@ -196,6 +197,9 @@ impl PrivacySettingsSnapshot {
     }
 
     pub fn should_disable_telemetry(&self) -> bool {
+        if ChannelState::is_accountless() {
+            return true;
+        }
         // If a user has opted in to the agent mode analytics experiment, telemetry must be enabled.
         !self.is_telemetry_enabled
             && !self.is_telemetry_force_enabled
@@ -246,16 +250,23 @@ impl PrivacySettings {
         // Initialize from `WarpDrivePrivacySettings`, which is the source of truth for these
         // booleans.
         let warp_drive_privacy = WarpDrivePrivacySettings::as_ref(ctx);
-        let is_telemetry_enabled = *warp_drive_privacy.is_telemetry_enabled.value();
-        let is_crash_reporting_enabled = *warp_drive_privacy.is_crash_reporting_enabled.value();
-        let is_cloud_conversation_storage_enabled = *warp_drive_privacy
-            .is_cloud_conversation_storage_enabled
-            .value();
+        let cloud_services_enabled = !ChannelState::is_accountless();
+        let is_telemetry_enabled =
+            cloud_services_enabled && *warp_drive_privacy.is_telemetry_enabled.value();
+        let is_crash_reporting_enabled =
+            cloud_services_enabled && *warp_drive_privacy.is_crash_reporting_enabled.value();
+        let is_cloud_conversation_storage_enabled = cloud_services_enabled
+            && *warp_drive_privacy
+                .is_cloud_conversation_storage_enabled
+                .value();
 
         // Listen for changes to the cloud model and update ourselves when they happen.
         ctx.subscribe_to_model(
             &WarpDrivePrivacySettings::handle(ctx),
             |me, _, event, ctx| {
+                if ChannelState::is_accountless() {
+                    return;
+                }
                 let privacy_settings = WarpDrivePrivacySettings::as_ref(ctx);
                 match event {
                     WarpDrivePrivacySettingsChangedEvent::IsTelemetryEnabled { .. } => {
@@ -496,6 +507,9 @@ impl PrivacySettings {
         new_value: bool,
         ctx: &mut ModelContext<PrivacySettings>,
     ) {
+        if ChannelState::is_accountless() {
+            return;
+        }
         let old_value = self.is_crash_reporting_enabled;
         if new_value != old_value {
             self.is_crash_reporting_enabled = new_value;
@@ -532,6 +546,9 @@ impl PrivacySettings {
         new_value: bool,
         ctx: &mut ModelContext<PrivacySettings>,
     ) {
+        if ChannelState::is_accountless() {
+            return;
+        }
         let old_value = self.is_telemetry_enabled;
         if new_value != old_value {
             self.is_telemetry_enabled = new_value;
@@ -562,7 +579,7 @@ impl PrivacySettings {
         ctx: &mut ModelContext<PrivacySettings>,
     ) {
         let old_value = self.is_cloud_conversation_storage_enabled;
-        if new_value == old_value {
+        if ChannelState::is_accountless() || new_value == old_value {
             return;
         }
 

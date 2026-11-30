@@ -194,6 +194,23 @@ impl Client {
     }
 
     pub fn from_client_builder(client_builder: reqwest::ClientBuilder) -> reqwest::Result<Self> {
+        #[cfg(not(target_family = "wasm"))]
+        let client_builder = if ChannelState::is_accountless() {
+            // The connector covers ordinary HTTP, event streams, redirects, and proxies.
+            client_builder.connector_layer(tower::layer::layer_fn(|_| {
+                tower::service_fn(|_| {
+                    future::ready(Err::<_, tower::BoxError>(
+                        std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "Warp network services are disabled in accountless mode",
+                        )
+                        .into(),
+                    ))
+                })
+            }))
+        } else {
+            client_builder
+        };
         client_builder.build().map(|client| Self {
             wrapped: client,
             include_warp_headers: true,

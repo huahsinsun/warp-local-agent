@@ -27,6 +27,7 @@ lazy_static! {
 #[derive(Debug)]
 pub struct ChannelState {
     channel: Channel,
+    accountless: bool,
 
     /// The set of additional features to enable (on top of default-enabled ones).
     additional_features: HashSet<FeatureFlag>,
@@ -40,6 +41,7 @@ impl ChannelState {
         let app_id = AppId::new("dev", "warp", "WarpOss");
         Self {
             channel,
+            accountless: false,
             additional_features: Default::default(),
             config: ChannelConfig {
                 app_id,
@@ -67,6 +69,7 @@ impl ChannelState {
         }
         Self {
             channel,
+            accountless: false,
             additional_features: Default::default(),
             config,
         }
@@ -79,6 +82,21 @@ impl ChannelState {
 
     pub fn set(state: ChannelState) {
         *CHANNEL_STATE.lock() = state;
+    }
+
+    /// Selects the local desktop startup path before creating app services.
+    pub fn enable_accountless() {
+        let mut state = CHANNEL_STATE.lock();
+        state.accountless = true;
+        state.config.telemetry_config = None;
+        state.config.crash_reporting_config = None;
+        state.config.autoupdate_config = None;
+        state.config.mcp_static_config = None;
+        state.config.server_config.iap_config = None;
+    }
+
+    pub fn is_accountless() -> bool {
+        CHANNEL_STATE.lock().accountless
     }
 
     pub fn is_release_bundle() -> bool {
@@ -260,6 +278,9 @@ impl ChannelState {
     }
 
     pub fn session_sharing_server_url() -> Option<Cow<'static, str>> {
+        if Self::is_accountless() {
+            return None;
+        }
         cfg_if::cfg_if! {
             if #[cfg(feature = "test-util")] {
                 Some(Cow::Borrowed("fake_session_sharing_url"))

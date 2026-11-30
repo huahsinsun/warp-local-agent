@@ -5,6 +5,7 @@ use async_channel::Sender;
 pub use cloud_object_client::ObjectUpdateMessage;
 use futures_util::stream::AbortHandle;
 use instant::Instant;
+use warp_core::channel::ChannelState;
 use warp_errors::report_error;
 use warpui::r#async::Timer;
 use warpui::{Entity, ModelContext, ModelHandle, RequestState, SingletonEntity};
@@ -83,6 +84,9 @@ impl Listener {
             last_disconnected_at: None,
             pending_refresh_abort_handle: None,
         };
+        if ChannelState::is_accountless() {
+            return listener;
+        }
 
         // When the websocket signals readiness, decide whether to refresh cloud objects
         // based on how long the connection was down.

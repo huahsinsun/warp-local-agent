@@ -25,6 +25,10 @@ fn main() -> Result<()> {
         state = state.with_additional_features(warp_core::features::DEBUG_FLAGS);
     }
     ChannelState::set(state);
+    #[cfg(windows)]
+    if std::env::var_os("WARP_ACCOUNTLESS").is_some_and(|value| value == "1") {
+        ChannelState::enable_accountless();
+    }
 
     warp::run()
 }

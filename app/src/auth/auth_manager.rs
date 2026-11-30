@@ -186,6 +186,9 @@ impl AuthManager {
         enforce_state_validation: bool,
         ctx: &mut ModelContext<Self>,
     ) {
+        if ChannelState::is_accountless() {
+            return;
+        }
         let AuthRedirectPayload {
             refresh_token,
             user_uid,
@@ -670,6 +673,9 @@ impl AuthManager {
         referral_code: Option<String>,
         ctx: &mut ModelContext<Self>,
     ) {
+        if ChannelState::is_accountless() {
+            return;
+        }
         let anonymous_user_type = AnonymousUserType::NativeClientAnonymousUserFeatureGated;
 
         let auth_client = self.auth_client.clone();
@@ -733,7 +739,7 @@ impl AuthManager {
         auth_view_variant: AuthViewVariant,
         ctx: &mut ModelContext<Self>,
     ) {
-        if self.auth_state.is_anonymous_or_logged_out() {
+        if !ChannelState::is_accountless() && self.auth_state.is_anonymous_or_logged_out() {
             send_telemetry_from_ctx!(
                 TelemetryEvent::AnonymousUserAttemptLoginGatedFeature { feature },
                 ctx
@@ -992,6 +998,9 @@ impl AuthManager {
     /// 1. Updates the server by calling set_user_is_onboarded
     /// 2. Updates the local auth state and persists the user data
     pub fn set_user_onboarded(&self, ctx: &mut ModelContext<Self>) {
+        if ChannelState::is_accountless() {
+            return;
+        }
         // Update server
         let auth_client = self.auth_client.clone();
         let _ = ctx.spawn(

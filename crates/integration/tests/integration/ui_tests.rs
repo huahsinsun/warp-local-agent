@@ -7,6 +7,10 @@
 use super::integration_tests;
 
 integration_tests! {
+    #[cfg(unix)]
+    test_accountless_terminal_with_reachable_server,
+    #[cfg(unix)]
+    test_accountless_terminal_with_unreachable_server,
     test_add_many_sessions,
     test_child_pill_after_reopening_closed_parent_tab,
     test_ctrl_tab_session_switching,

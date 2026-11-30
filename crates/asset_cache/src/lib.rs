@@ -7,6 +7,7 @@ use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use bytes::Bytes;
 use reqwest::Url;
+use warp_core::channel::ChannelState;
 use warpui_core::assets::asset_cache::{
     Asset, AssetCache, AssetSource, AssetState, AsyncAssetId, AsyncAssetType,
 };
@@ -142,6 +143,10 @@ impl AssetCacheExt for AssetCache {
 
 /// Fetches a file from the given `url` to memory.
 async fn fetch_file_to_memory(url: Url) -> Result<Bytes, anyhow::Error> {
+    anyhow::ensure!(
+        !ChannelState::is_accountless(),
+        "Remote assets are disabled in accountless mode"
+    );
     cfg_if::cfg_if! {
         if #[cfg(target_family = "wasm")] {
             let response = reqwest::get(url).await?;
