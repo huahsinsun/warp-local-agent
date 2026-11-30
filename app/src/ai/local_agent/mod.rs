@@ -5,7 +5,7 @@ mod proxy;
 use std::path::PathBuf;
 
 pub(crate) use config::{CredentialChange, ModelConfig};
-pub(crate) use pi::{Pi, PiEvent};
+pub(crate) use pi::{Pi, PiEvent, PiToolResult};
 use warp_core::channel::ChannelState;
 use warpui::AppContext;
 

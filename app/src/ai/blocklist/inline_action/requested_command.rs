@@ -1208,6 +1208,7 @@ impl RequestedCommandView {
             .action_model
             .as_ref(app)
             .get_action_status(&self.action_id);
+        let local_pi_tool = self.is_local_pi_tool(app);
 
         let mut title: Cow<'static, str>;
         let mut font_override = None;
@@ -1281,6 +1282,9 @@ impl RequestedCommandView {
                             VIEWING_COMMAND_DETAIL_MESSAGE.into()
                         }
                     }
+                    RequestedActionViewType::McpTool if local_pi_tool => {
+                        self.get_header_title_text(app).into()
+                    }
                     RequestedActionViewType::McpTool => mcp_viewing_detail_title_text(
                         &self.mcp_clean_tool_name(),
                         self.mcp_server_name(app).as_deref(),
@@ -1290,7 +1294,11 @@ impl RequestedCommandView {
             }
             None => {
                 if self.block_model.status(app).is_streaming() {
-                    title = LOADING_MESSAGE.into();
+                    title = if local_pi_tool {
+                        self.get_header_title_text(app).into()
+                    } else {
+                        LOADING_MESSAGE.into()
+                    };
 
                     if !self
                         .block_model
@@ -1499,6 +1507,9 @@ impl RequestedCommandView {
     fn get_header_title_text(&self, app: &AppContext) -> String {
         match &self.action_type {
             RequestedActionViewType::Command => format_command_text(self.command_text()),
+            RequestedActionViewType::McpTool if self.is_local_pi_tool(app) => {
+                format_command_text(self.command_text())
+            }
             RequestedActionViewType::McpTool => {
                 let tool = self.mcp_clean_tool_name();
                 match self.mcp_server_name(app) {
@@ -1507,6 +1518,12 @@ impl RequestedCommandView {
                 }
             }
         }
+    }
+
+    fn is_local_pi_tool(&self, app: &AppContext) -> bool {
+        self.action_type.is_mcp_tool()
+            && self.block_model.conversation(app)
+                .is_some_and(|conversation| conversation.driver().is_local_agent())
     }
 
     fn get_expansion_config(
@@ -1691,7 +1708,7 @@ impl View for RequestedCommandView {
         }
 
         if should_render_mcp_content {
-            if FeatureFlag::McpJsonTreeView.is_enabled() {
+            if FeatureFlag::McpJsonTreeView.is_enabled() && !self.is_local_pi_tool(app) {
                 let colors = JsonTreeColors::from_theme(theme);
                 let font_family = appearance.monospace_font_family();
 

@@ -1,4 +1,6 @@
-use std::collections::HashMap;
+mod tool;
+
+use std::collections::{HashMap, hash_map::Entry};
 use std::time::SystemTime;
 
 use chrono::Local;
@@ -13,6 +15,7 @@ use warp_multi_agent_api::response_event::{self, ClientActions, StreamFinished, 
 use warp_multi_agent_api::{ClientAction, Message, ResponseEvent, Task};
 use warpui::{ModelContext, SingletonEntity as _};
 
+use self::tool::PiToolCall;
 use super::external_harness::ExternalHarnessTurn;
 use super::{BlocklistAIController, BlocklistAIControllerEvent, RequestInput};
 use crate::ai::agent::conversation::{AIConversationId, ConversationDriver};
@@ -32,6 +35,7 @@ struct LocalAgentTurn {
     harness: ExternalHarnessTurn,
     task_id: String,
     output_messages: HashMap<u64, String>,
+    tool_calls: HashMap<String, PiToolCall>,
     cancel: Option<oneshot::Sender<()>>,
     cancellation_reason: CancellationReason,
 }
@@ -140,6 +144,7 @@ impl BlocklistAIController {
             harness,
             task_id: root_task.to_string(),
             output_messages: HashMap::new(),
+            tool_calls: HashMap::new(),
             cancel: Some(cancel),
             cancellation_reason: CancellationReason::ManuallyCancelled,
         };
@@ -245,6 +250,25 @@ impl BlocklistAIController {
                 turn.output_messages.clear();
                 return;
             }
+            PiEvent::ToolStarted { id, name, args } => {
+                let Entry::Vacant(call) = turn.tool_calls.entry(id) else {
+                    return;
+                };
+                let announcement = call.insert(PiToolCall::new(name, args)).announcement();
+                turn.add_message(turn.new_message(MessageKind::ToolCall(announcement)))
+            }
+            PiEvent::ToolUpdated { id, output } => {
+                if let Some(call) = turn.tool_calls.get_mut(&id) {
+                    call.update(output);
+                }
+                return;
+            }
+            PiEvent::ToolFinished { id, result } => {
+                let Some(result) = turn.tool_calls.get_mut(&id).and_then(|call| call.finish(Some(result))) else {
+                    return;
+                };
+                turn.add_message(turn.new_message(MessageKind::ToolCallResult(result)))
+            }
         };
         let stream_id = turn.harness.stream_id.clone();
         self.apply_external_harness_event(&stream_id, client_actions([action]), ctx);
@@ -260,13 +284,23 @@ impl BlocklistAIController {
         let Some(session) = self.local_agent_sessions.get_mut(&id) else {
             return;
         };
-        let Some(turn) = session.turn.take() else {
+        let Some(mut turn) = session.turn.take() else {
             return;
         };
-        let stream_id = turn.harness.stream_id;
+        let unfinished_results: Vec<_> = turn.tool_calls.values_mut().filter_map(|call| call.finish(None)).collect();
+        let stream_id = turn.harness.stream_id.clone();
+        if !unfinished_results.is_empty() {
+            self.apply_external_harness_event(
+                &stream_id,
+                client_actions(unfinished_results.into_iter().map(|result| {
+                    turn.add_message(turn.new_message(MessageKind::ToolCallResult(result)))
+                })),
+                ctx,
+            );
+        }
         match result {
             TurnResult::Completed(pi) => {
-                session.pi = Some(pi);
+                self.local_agent_sessions.get_mut(&id).expect("session was bound").pi = Some(pi);
                 let finished = StreamFinished {
                     reason: Some(stream_finished::Reason::Done(stream_finished::Done {})),
                     ..Default::default()

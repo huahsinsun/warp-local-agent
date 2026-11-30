@@ -1,13 +1,22 @@
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use warp::integration_testing::agent_mode::assert_exchange_text_contains;
+use sysinfo::{Pid, ProcessesToUpdate, System};
+use warp::integration_testing::agent_mode::{
+    AGENT_STOP_BUTTON_POSITION_ID, ConversationTarget, assert_active_agent_cancelled,
+    assert_active_agent_prompt_queue, assert_any_exchange_action_result,
+    assert_any_exchange_text, assert_conversation_reads_file, assert_exchange_text_contains,
+};
 use warp::integration_testing::step::new_step_with_default_assertions;
-use warp::integration_testing::terminal::wait_until_bootstrapped_single_pane_for_tab;
+use warp::integration_testing::terminal::{
+    execute_command_successfully, execute_long_running_command_for_pane,
+    wait_until_bootstrapped_single_pane_for_tab,
+};
 use warp_core::channel::ChannelState;
 use warp_core::paths;
-use warpui_core::integration::AssertionOutcome;
+use warpui_core::integration::{AssertionOutcome, TestSetupUtils};
 
 use crate::Builder;
 
@@ -106,6 +115,272 @@ pub fn test_windows_local_agent() -> Builder {
         )
 }
 
+// Runs against installed Pi on Windows. The shared CI runners do not supply that installation.
+pub fn test_windows_local_agent_development_tools() -> Builder {
+    const PROMPT: &str = "Read app.txt, edit its first line, and run the project test.";
+    const REPLY: &str = "The edit is on disk and the PowerShell test exited with code 23.";
+    const COMMAND: &str = "Add-Content -LiteralPath 'fixture-invocations.txt' -Value 'test'; & './test.ps1'; exit $LASTEXITCODE";
+    let mut server = mockito::Server::new();
+    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let mock = server
+        .mock("POST", "/private/v1/chat/completions")
+        .match_body(mockito::Matcher::PartialJson(json!({
+            "model": "fixture-qwen",
+            "stream": true,
+        })))
+        .with_header("content-type", "text/event-stream")
+        .with_body_from_request({
+            let requests = requests.clone();
+            move |request| {
+                let mut requests = requests.lock().unwrap();
+                let request: Value = serde_json::from_slice(request.body().unwrap()).unwrap();
+                let reply = match requests.len() {
+                    0 => sse_tool("read", json!({"path": "app.txt"})),
+                    1 if tool_message_contains(&request, "before")
+                        && tool_message_contains(&request, "preexisting edit") =>
+                    {
+                        sse_tool(
+                            "edit",
+                            json!({"path": "app.txt", "edits": [{"oldText": "before", "newText": "after"}]}),
+                        )
+                    }
+                    2 if tool_message_contains(&request, "Successfully replaced") => {
+                        sse_tool("powershell", json!({"command": COMMAND}))
+                    }
+                    3 if tool_message_contains(&request, "tested after")
+                        && tool_message_contains(&request, "Command exited with code 23") =>
+                    {
+                        sse_reply(REPLY)
+                    }
+                    _ => sse_reply("The requested tool result was missing from the model input."),
+                };
+                requests.push(request);
+                reply.into_bytes()
+            }
+        })
+        .expect(4)
+        .create();
+
+    local_agent_builder(format!("{}/private/v1", server.url()), |project| {
+        std::fs::write(project.join("app.txt"), "before\npreexisting edit\n").unwrap();
+        std::fs::write(
+            project.join("test.ps1"),
+            "Write-Output \"$($PSVersionTable.PSEdition) tested $((Get-Content -LiteralPath 'app.txt')[0])\"\nexit 23\n",
+        )
+        .unwrap();
+    })
+        .with_step(wait_until_bootstrapped_single_pane_for_tab(0))
+        .with_step(execute_command_successfully("Set-Location -LiteralPath $env:WARP_LOCAL_AGENT_TEST_PROJECT"))
+        .with_step(
+            new_step_with_default_assertions("Run a file edit and the project test through Pi")
+                .with_typed_characters(&[PROMPT])
+                .with_keystrokes(&["ctrl-shift-enter"])
+                .set_timeout(Duration::from_secs(45))
+                .add_named_assertion(
+                    "The final answer reflects the test result that Pi sent to the endpoint",
+                    assert_any_exchange_text(|text| text.contains(REPLY)),
+                )
+                .add_named_assertion("The edit is on disk and the test ran once", move |_, _| {
+                    let _keep_server_alive = &server;
+                    let source = std::fs::read_to_string(fixture_project().join("app.txt"));
+                    let invocations = std::fs::read_to_string(fixture_project().join("fixture-invocations.txt"));
+                    if mock.matched()
+                        && source.as_deref().is_ok_and(|text| text == "after\npreexisting edit\n")
+                        && invocations.as_ref().is_ok_and(|text| text.lines().eq(["test"]))
+                    {
+                        AssertionOutcome::Success
+                    } else {
+                        AssertionOutcome::failure(format!(
+                            "Expected the edited file and a single test invocation, got {source:?} and {invocations:?}"
+                        ))
+                    }
+                })
+                .add_named_assertion(
+                    "The native transcript contains the completed file read",
+                    assert_conversation_reads_file(ConversationTarget::Active, |path| {
+                        path.ends_with("app.txt")
+                    }),
+                )
+                .add_named_assertion(
+                    "The native transcript contains the actual diff",
+                    assert_any_exchange_action_result(|result| {
+                        let text = result.to_string();
+                        text.contains("-before") && text.contains("+after")
+                    }),
+                )
+                .add_named_assertion(
+                    "The native transcript contains PowerShell output and exit code 23",
+                    assert_any_exchange_action_result(|result| {
+                        let text = result.to_string();
+                        text.contains("tested after") && text.contains("Exit code 23")
+                    }),
+                ),
+        )
+}
+
+pub fn test_windows_local_agent_stop_clears_queue() -> Builder {
+    const RUN: &str = "Start a project test with a child process.";
+    const QUEUED: &str = "Write queued-should-not-exist.txt.";
+    const NEXT: &str = "Tell me whether I can submit a new turn.";
+    const REPLY: &str = "The next turn ran after stopping.";
+    let mut server = mockito::Server::new();
+    let mock = server
+        .mock("POST", "/private/v1/chat/completions")
+        .with_header("content-type", "text/event-stream")
+        .with_body_from_request(|request| {
+            let request: Value = serde_json::from_slice(request.body().unwrap()).unwrap();
+            let last = request["messages"]
+                .as_array()
+                .and_then(|messages| messages.last())
+                .unwrap();
+            let last_prompt = last["content"].to_string();
+            if last["role"] == "user" && last_prompt.contains(QUEUED) {
+                sse_tool("write", json!({"path": "queued-should-not-exist.txt", "content": "unexpected"}))
+            } else if last["role"] == "user" && last_prompt.contains(NEXT) {
+                sse_reply(REPLY)
+            } else if last["role"] == "user" && last_prompt.contains(RUN) {
+                sse_tool("powershell", json!({"command": "& './wait.ps1'"}))
+            } else {
+                sse_reply("An unexpected continuation reached the endpoint.")
+            }.into_bytes()
+        })
+        .expect(2)
+        .create();
+
+    local_agent_builder(format!("{}/private/v1", server.url()), |project| {
+        std::fs::write(
+            project.join("wait.ps1"),
+            concat!(
+                "$ErrorActionPreference = 'Stop'\n",
+                "Set-Content -LiteralPath 'completed-before-stop.txt' -Value 'saved'\n",
+                "$PID | Set-Content -LiteralPath 'agent-shell.pid'\n",
+                "$child = Start-Process -WindowStyle Hidden -FilePath (Get-Process -Id $PID).Path ",
+                "-ArgumentList '-NoProfile', '-Command', 'Start-Sleep -Seconds 120' -PassThru\n",
+                "$child.Id | Set-Content -LiteralPath 'agent-child.pid'\n",
+                "Start-Sleep -Seconds 120\n",
+                "Set-Content -LiteralPath 'unexpected-completion.txt' -Value 'escaped'\n",
+            ),
+        )
+        .unwrap();
+    })
+    .with_step(wait_until_bootstrapped_single_pane_for_tab(0))
+    .with_step(execute_command_successfully(
+        "Set-Location -LiteralPath $env:WARP_LOCAL_AGENT_TEST_PROJECT",
+    ))
+    .with_step(new_step_with_default_assertions("Open a separate PowerShell tab").with_keystrokes(&["cmdorctrl-t"]))
+    .with_step(wait_until_bootstrapped_single_pane_for_tab(1))
+    .with_step(execute_long_running_command_for_pane(1, 0, concat!(
+        "$PID | Set-Content -LiteralPath (Join-Path $env:WARP_LOCAL_AGENT_TEST_PROJECT 'manual-shell.pid'); ",
+        "Write-Output 'Manual terminal is running'; Start-Sleep -Seconds 120",
+    )))
+    .with_step(new_step_with_default_assertions("Return to the project's PowerShell tab").with_keystrokes(&["cmdorctrl-1"]))
+    .with_step(
+        new_step_with_default_assertions("Start the project test with a real child process")
+            .with_typed_characters(&[RUN])
+            .with_keystrokes(&["ctrl-shift-enter"])
+            .set_timeout(Duration::from_secs(30))
+            .add_named_assertion("Both Pi tool processes and the manual terminal are alive", |_, _| {
+                assert_stop_processes(false)
+            }),
+    )
+    .with_step(
+        new_step_with_default_assertions("Queue a follow-up behind the running test")
+            .with_typed_characters(&[QUEUED])
+            .with_keystrokes(&["enter"])
+            .add_named_assertion("The follow-up is visible in the prompt queue", assert_active_agent_prompt_queue(&[QUEUED])),
+    )
+    .with_step(
+        new_step_with_default_assertions("Click Stop while the test is running")
+            .with_click_on_saved_position(AGENT_STOP_BUTTON_POSITION_ID)
+            .set_timeout(Duration::from_secs(12))
+            .add_named_assertion("The panel reports that the turn stopped", assert_active_agent_cancelled())
+            .add_named_assertion("Stop removed the queued follow-up", assert_active_agent_prompt_queue(&[]))
+            .add_named_assertion("The tool process tree exited and the manual terminal is alive", |_, _| {
+                assert_stop_processes(true)
+            }),
+    )
+    .with_step(
+        new_step_with_default_assertions("Explicitly submit a new turn after Stop")
+            .with_typed_characters(&[NEXT])
+            .with_keystrokes(&["enter"])
+            .set_timeout(Duration::from_secs(30))
+            .add_named_assertion("The new turn receives a reply", assert_any_exchange_text(|text| text.contains(REPLY)))
+            .add_named_assertion("Only the original and new prompts reached the endpoint", move |_, _| {
+                let _keep_server_alive = &server;
+                let project = fixture_project();
+                if mock.matched()
+                    && std::fs::read_to_string(project.join("completed-before-stop.txt"))
+                        .is_ok_and(|content| content.trim() == "saved")
+                    && !project.join("queued-should-not-exist.txt").exists()
+                    && !project.join("unexpected-completion.txt").exists()
+                {
+                    AssertionOutcome::Success
+                } else {
+                    AssertionOutcome::immediate_failure("The stopped task must keep completed writes and never send the queued prompt".to_owned())
+                }
+            }),
+    )
+}
+
+fn assert_stop_processes(stopped: bool) -> AssertionOutcome {
+    let project = fixture_project();
+    let pids = ["agent-shell.pid", "agent-child.pid", "manual-shell.pid"].map(|file| {
+        std::fs::read_to_string(project.join(file))
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok())
+            .map(Pid::from_u32)
+    });
+    let [Some(shell), Some(child), Some(manual)] = pids else {
+        return AssertionOutcome::failure(format!("Waiting for the three process IDs, got {pids:?}"));
+    };
+    let mut system = System::new();
+    system.refresh_processes(ProcessesToUpdate::Some(&[shell, child, manual]), true);
+    let live = [shell, child, manual].map(|pid| system.process(pid).is_some());
+    if live == [!stopped, !stopped, true] {
+        AssertionOutcome::Success
+    } else {
+        AssertionOutcome::failure(format!("Expected process existence [{}, {}, true], found {live:?}", !stopped, !stopped))
+    }
+}
+
+fn fixture_project() -> PathBuf {
+    paths::state_dir().join("local-agent-test-project")
+}
+
+fn local_agent_builder(base_url: String, mut setup: impl FnMut(PathBuf) + 'static) -> Builder {
+    Builder::new()
+        .with_isolated_windows_profile()
+        .with_real_display()
+        .with_setup(move |utils: &mut TestSetupUtils| {
+            ChannelState::enable_accountless();
+            let config_dir = paths::state_dir().join("local-agent");
+            std::fs::create_dir_all(&config_dir).unwrap();
+            std::fs::write(
+                config_dir.join("windows.json"),
+                json!({"endpoint": base_url, "model": "fixture-qwen"}).to_string(),
+            )
+            .unwrap();
+            let project = fixture_project();
+            std::fs::create_dir_all(&project).unwrap();
+            utils.set_env("WARP_LOCAL_AGENT_TEST_PROJECT", project.to_str());
+            setup(project);
+        })
+}
+
+fn tool_message_contains(request: &Value, text: &str) -> bool {
+    request["messages"].as_array().is_some_and(|messages| {
+        messages.iter().any(|message| {
+            message["role"] == "tool"
+                && (message["content"].as_str().is_some_and(|content| content.contains(text))
+                    || message["content"].as_array().is_some_and(|parts| {
+                        parts.iter().any(|part| {
+                            part["text"].as_str().is_some_and(|content| content.contains(text))
+                        })
+                    }))
+        })
+    })
+}
+
 fn has_message(request: &Value, role: &str, text: &str) -> bool {
     request["messages"].as_array().is_some_and(|messages| {
         messages.iter().any(|message| {
@@ -118,23 +393,36 @@ fn has_message(request: &Value, role: &str, text: &str) -> bool {
     })
 }
 
+fn sse_chunk(delta: Value, finish_reason: Option<&str>) -> String {
+    let data = json!({
+        "id": "fixture-answer",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": "fixture-qwen",
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
+    });
+    format!("data: {data}\n\n")
+}
+
 fn sse_reply(reply: &str) -> String {
-    let chunk = |delta: Value, finish_reason: Option<&str>| {
-        let data = json!({
-            "id": "fixture-answer",
-            "object": "chat.completion.chunk",
-            "created": 1,
-            "model": "fixture-qwen",
-            "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
-        });
-        format!("data: {data}\n\n")
-    };
     let (start, end) = reply.split_at(7);
     format!(
         "{}{}{}{}data: [DONE]\n\n",
-        chunk(json!({"role": "assistant"}), None),
-        chunk(json!({"content": start}), None),
-        chunk(json!({"content": end}), None),
-        chunk(json!({}), Some("stop")),
+        sse_chunk(json!({"role": "assistant"}), None),
+        sse_chunk(json!({"content": start}), None),
+        sse_chunk(json!({"content": end}), None),
+        sse_chunk(json!({}), Some("stop")),
+    )
+}
+
+fn sse_tool(name: &str, args: Value) -> String {
+    let args = args.to_string();
+    let (first, rest) = args.split_at(args.floor_char_boundary(args.len() / 2));
+    format!(
+        "{}{}{}{}data: [DONE]\n\n",
+        sse_chunk(json!({"role": "assistant"}), None),
+        sse_chunk(json!({"tool_calls": [{"index": 0, "id": format!("call_{name}"), "type": "function", "function": {"name": name, "arguments": first}}]}), None),
+        sse_chunk(json!({"tool_calls": [{"index": 0, "function": {"arguments": rest}}]}), None),
+        sse_chunk(json!({}), Some("tool_calls")),
     )
 }

@@ -867,7 +867,7 @@ fn render_stop_button(props: ButtonProps, appearance: &Appearance) -> Box<dyn El
     )
     .finish();
 
-    render_warping_indicator_button(
+    let button = render_warping_indicator_button(
         props.button_handle.clone(),
         appearance,
         stop_icon,
@@ -878,7 +878,13 @@ fn render_stop_button(props: ButtonProps, appearance: &Appearance) -> Box<dyn El
         |ctx: &mut EventContext<'_>| {
             ctx.dispatch_typed_action(BlocklistAIStatusBarAction::Stop);
         },
-    )
+    );
+    #[cfg(feature = "integration_tests")]
+    let button = SavePosition::new(
+        button,
+        crate::integration_testing::agent_mode::AGENT_STOP_BUTTON_POSITION_ID,
+    ).finish();
+    button
 }
 
 fn render_queue_next_prompt_button(

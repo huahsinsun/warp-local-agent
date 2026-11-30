@@ -22,6 +22,85 @@ const RPC_TIMEOUT: Duration = Duration::from_secs(12);
 pub(crate) enum PiEvent {
     Text { block: u64, delta: String },
     AssistantMessageEnded,
+    ToolStarted {
+        id: String,
+        name: String,
+        args: Value,
+    },
+    ToolUpdated {
+        id: String,
+        output: String,
+    },
+    ToolFinished {
+        id: String,
+        result: PiToolResult,
+    },
+}
+
+pub(crate) struct PiToolResult {
+    pub output: String,
+    pub exit_code: Option<i32>,
+    pub diff: Option<String>,
+    pub is_error: bool,
+}
+
+impl PiEvent {
+    fn from_rpc(record: &Value) -> Option<Self> {
+        match record["type"].as_str()? {
+            "message_update" => {
+                let update = &record["assistantMessageEvent"];
+                let delta = update["delta"].as_str()?;
+                (update["type"] == "text_delta" && !delta.is_empty()).then_some(Self::Text {
+                    block: update["contentIndex"].as_u64()?,
+                    delta: delta.to_owned(),
+                })
+            }
+            "message_end" if record["message"]["role"] == "assistant" => {
+                Some(Self::AssistantMessageEnded)
+            }
+            "tool_execution_start" => Some(Self::ToolStarted {
+                id: record["toolCallId"].as_str()?.to_owned(),
+                name: record["toolName"].as_str()?.to_owned(),
+                args: record["args"].clone(),
+            }),
+            "tool_execution_update" => Some(Self::ToolUpdated {
+                id: record["toolCallId"].as_str()?.to_owned(),
+                output: tool_output(&record["partialResult"]),
+            }),
+            "tool_execution_end" => {
+                let result = &record["result"];
+                Some(Self::ToolFinished {
+                    id: record["toolCallId"].as_str()?.to_owned(),
+                    result: PiToolResult {
+                        output: tool_output(result),
+                        exit_code: result["structuredContent"]["exit_code"]
+                            .as_i64()
+                            .and_then(|code| i32::try_from(code).ok()),
+                        diff: result["details"]["patch"]
+                            .as_str()
+                            .or_else(|| result["details"]["diff"].as_str())
+                            .map(str::to_owned),
+                        is_error: record["isError"].as_bool()?,
+                    },
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+fn tool_output(result: &Value) -> String {
+    result["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|part| match part["type"].as_str() {
+            Some("text") => part["text"].as_str(),
+            Some("image") => Some("Pi returned an image."),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub(crate) struct Pi {
@@ -173,32 +252,20 @@ impl Pi {
                         _ => return Err(Problem::PiIncompatible),
                     }
                 }
-                Some("message_update") => {
-                    let update = &response["assistantMessageEvent"];
-                    if update["type"] == "text_delta"
-                        && let Some(block) = update["contentIndex"].as_u64()
-                        && let Some(delta) = update["delta"].as_str()
-                        && !delta.is_empty()
-                    {
-                        emit(PiEvent::Text {
-                            block,
-                            delta: delta.to_owned(),
-                        })
-                        .await?;
-                    }
-                }
                 Some("message_end") if response["message"]["role"] == "assistant" => {
                     interrupted |= matches!(
                         response["message"]["stopReason"].as_str(),
                         Some("error" | "aborted")
                     );
-                    emit(PiEvent::AssistantMessageEnded).await?;
                 }
                 Some("agent_settled") => {
                     interrupted |= response["aborted"] == true;
                     settled = true;
                 }
                 _ => {}
+            }
+            if let Some(event) = PiEvent::from_rpc(&response) {
+                emit(event).await?;
             }
         }
         if let Some(problem) = self.proxy.take_failure() {

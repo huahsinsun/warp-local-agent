@@ -16,6 +16,7 @@ use crate::ai::agent::{
     AIAgentOutputMessageType, AIAgentOutputStatus, AIAgentTextSection, FileEdit,
     FinishedAIAgentOutput, ReadFilesRequest, TodoOperation,
 };
+use crate::ai::blocklist::QueuedQueryModel;
 use crate::ai::llms::{LLMId, LLMPreferences};
 use crate::integration_testing::view_getters::terminal_view;
 use crate::workspaces::user_workspaces::{ResolvedTeamScope, UserWorkspaces};
@@ -23,6 +24,8 @@ use crate::workspaces::user_workspaces::{ResolvedTeamScope, UserWorkspaces};
 type TextAssertion = Box<dyn Fn(&str) -> bool + 'static>;
 type ActionAssertion = Box<dyn Fn(&AIAgentActionType) -> bool + 'static>;
 type ActionResultAssertion = Box<dyn Fn(&AIAgentActionResultType) -> bool + 'static>;
+
+pub const AGENT_STOP_BUTTON_POSITION_ID: &str = "agent-stop-button";
 
 /// The maximum duration of an individual exchange before we assume it's stalled.
 #[allow(unused)]
@@ -133,6 +136,72 @@ pub fn assert_exchange_action_result(
                 exchange_index,
                 history_model,
             )
+        })
+    })
+}
+
+pub fn assert_any_exchange_action_result(
+    assertion: impl Fn(&AIAgentActionResultType) -> bool + 'static,
+) -> AssertionCallback {
+    Box::new(move |app, window_id| {
+        let terminal_view = terminal_view(app, window_id, 0, 0);
+        BlocklistAIHistoryModel::handle(app).update(app, |history_model, _| {
+            match get_conversation(ConversationTarget::Active, terminal_view.id(), history_model) {
+                Ok(conversation) => {
+                    let results = conversation
+                        .root_task_exchanges()
+                        .flat_map(|exchange| &exchange.input)
+                        .filter_map(|input| input.action_result())
+                        .map(|result| &result.result)
+                        .collect::<Vec<_>>();
+                    if results.iter().any(|result| assertion(result)) {
+                        AssertionOutcome::Success
+                    } else {
+                        AssertionOutcome::failure(format!(
+                            "No action result matched the assertion. Found {results:?}"
+                        ))
+                    }
+                }
+                Err(outcome) => outcome,
+            }
+        })
+    })
+}
+
+pub fn assert_active_agent_cancelled() -> AssertionCallback {
+    Box::new(move |app, window_id| {
+        let terminal_view = terminal_view(app, window_id, 0, 0);
+        BlocklistAIHistoryModel::handle(app).update(app, |history_model, _| {
+            match get_conversation(ConversationTarget::Active, terminal_view.id(), history_model) {
+                Ok(conversation) if conversation.status().is_cancelled() => AssertionOutcome::Success,
+                Ok(conversation) => AssertionOutcome::failure(format!(
+                    "Expected the conversation to be cancelled, found {:?}",
+                    conversation.status()
+                )),
+                Err(outcome) => outcome,
+            }
+        })
+    })
+}
+
+pub fn assert_active_agent_prompt_queue(expected: &'static [&'static str]) -> AssertionCallback {
+    Box::new(move |app, window_id| {
+        let terminal_view = terminal_view(app, window_id, 0, 0);
+        terminal_view.read(app, |_view, ctx| {
+            let Some(conversation) = BlocklistAIHistoryModel::as_ref(ctx)
+                .active_conversation(terminal_view.id())
+            else {
+                return AssertionOutcome::failure("The agent conversation is missing".to_owned());
+            };
+            let queue = QueuedQueryModel::as_ref(ctx).queue(conversation.id());
+            let prompts = queue.iter().map(|row| row.text()).collect::<Vec<_>>();
+            if prompts == expected {
+                AssertionOutcome::Success
+            } else {
+                AssertionOutcome::failure(format!(
+                    "Expected queued prompts {expected:?}, found {prompts:?}"
+                ))
+            }
         })
     })
 }
