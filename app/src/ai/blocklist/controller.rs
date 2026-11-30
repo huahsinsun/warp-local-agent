@@ -1670,9 +1670,16 @@ impl BlocklistAIController {
         base: Option<BaseUserQuery>,
         ctx: &mut ModelContext<Self>,
     ) -> bool {
+        let is_local_agent = BlocklistAIHistoryModel::as_ref(ctx)
+            .conversation(&conversation_id)
+            .is_some_and(|conversation| conversation.driver().is_local_agent());
         #[cfg(windows)]
-        if crate::ai::local_agent::is_enabled() {
+        if is_local_agent || crate::ai::local_agent::is_enabled() {
             return self.send_local_agent_query(query, conversation_id, is_queued_prompt, ctx);
+        }
+        #[cfg(not(windows))]
+        if is_local_agent {
+            return false;
         }
 
         let is_viewer = self
