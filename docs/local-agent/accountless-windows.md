@@ -15,7 +15,7 @@ $env:WARP_DATA_PROFILE = [Guid]::NewGuid().ToString('N')
 
 Accountless mode opens a terminal on first launch. Shell commands and their subprocesses use the host's network normally. Warp service connections are disabled inside the desktop app.
 
-Run the GUI regressions directly on Windows with PowerShell available. Each case runs in a temporary Warp and PowerShell profile.
+Run the GUI regressions directly on Windows with PowerShell and LLVM's `libclang.dll` available. Point `LIBCLANG_PATH` at the DLL's directory if the build cannot discover it. Each case runs in a temporary Warp and PowerShell profile.
 
 ```powershell
 cargo run --locked -p integration --bin integration -- test_accountless_terminal_with_reachable_server

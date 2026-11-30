@@ -43,6 +43,7 @@ warp_cli = { workspace = true, features = ["integration_tests"] }
 warp_core.workspace = true
 warp-command-signatures.workspace = true
 warp_multi_agent_api.workspace = true
+warp_server_auth.workspace = true
 warp-workflows.workspace = true
 warpui_core.workspace = true
 warpui_extras = { workspace = true, features = [

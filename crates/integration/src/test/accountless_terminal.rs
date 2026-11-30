@@ -1,12 +1,12 @@
 use std::io::ErrorKind;
 use std::net::{SocketAddr, TcpListener};
 
-use warp::auth::AuthStateProvider;
 use warp::integration_testing::step::new_step_with_default_assertions;
 use warp::integration_testing::terminal::{
     execute_echo_str, wait_until_bootstrapped_single_pane_for_tab,
 };
 use warp_core::channel::ChannelState;
+use warp_server_auth::auth_state::AuthStateProvider;
 use warpui_core::SingletonEntity;
 use warpui_core::integration::AssertionOutcome;
 
@@ -62,7 +62,9 @@ fn accountless_terminal(addr: SocketAddr) -> Builder {
             new_step_with_default_assertions("Use the terminal without a Warp account")
                 .add_named_assertion("No Warp account session", |app, _| {
                     if AuthStateProvider::as_ref(app).get().is_logged_in() {
-                        return AssertionOutcome::failure("Expected no Warp account session");
+                        return AssertionOutcome::failure(
+                            "Expected no Warp account session".into(),
+                        );
                     }
                     AssertionOutcome::Success
                 }),
