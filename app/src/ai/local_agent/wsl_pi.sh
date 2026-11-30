@@ -47,6 +47,7 @@ venv=$3
 shell=$4
 session=$5
 model=$6
+session_mode=$7
 cd -P -- "$cwd" && [ "$PWD" = "$cwd" ] || fail directory
 
 export PATH="$path" SHELL="$shell" PI_OFFLINE=1 NO_PROXY=127.0.0.1
@@ -127,12 +128,27 @@ case "$(/usr/bin/findmnt -n -o FSTYPE -T "$root")" in
     ext[234]|xfs|btrfs|tmpfs|overlay) ;;
     *) fail profile ;;
 esac
-for dir in "$root/profiles" "$root/sessions" "$root/sessions/$session"; do
+session_dir=$root/sessions/$session
+if [ "$session_mode" = resume ]; then
+    private_dir "$session_dir" || fail session
+fi
+for dir in "$root/profiles" "$root/sessions" "$session_dir"; do
     if [ ! -e "$dir" ]; then
         /usr/bin/mkdir -- "$dir" || [ -d "$dir" ] || fail profile
     fi
     private_dir "$dir" || fail profile
 done
+session_file=$session_dir/history.jsonl
+[ ! -L "$session_file" ] || fail session
+if [ "$session_mode" = resume ]; then
+    [ -f "$session_file" ] && [ -s "$session_file" ] || fail session
+elif [ ! -e "$session_file" ]; then
+    (set -C; : > "$session_file") || [ -f "$session_file" ] || fail session
+fi
+[ -f "$session_file" ] || fail session
+exec 9<>"$session_dir/session.lock"
+/usr/bin/flock -n 9 || fail busy
+
 profile=$root/profiles/$unit
 /usr/bin/mkdir -- "$profile" || fail profile
 cleanup() {
@@ -155,17 +171,8 @@ printf '%s\n' "$models" > "$profile/models.json.tmp" &&
     /usr/bin/mv -T -- "$profile/models.json.tmp" "$profile/models.json" &&
     printf '%s\n' "$settings" > "$profile/settings.json" || fail profile
 
-session_dir=$root/sessions/$session
-session_file=
-for file in "$session_dir"/*.jsonl; do
-    [ -e "$file" ] || [ -L "$file" ] || continue
-    [ -z "$session_file" ] && [ ! -L "$file" ] && [ -f "$file" ] || fail session
-    session_file=$file
-done
 set -- "$@" --mode rpc --no-approve --no-extensions --no-mcp --no-skills --no-prompt-templates \
-    --provider warp-local --model "$model" --tools read,bash,edit,write --session-dir "$session_dir"
-if [ -n "$session_file" ]; then
-    set -- "$@" --session "$session_file"
-fi
+    --provider warp-local --model "$model" --tools read,bash,edit,write \
+    --session-dir "$session_dir" --session "$session_file"
 printf 'warp-local-agent:ready\n'
 "$@" <&0

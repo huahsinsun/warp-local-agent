@@ -430,6 +430,7 @@ pub enum ModelEvent {
         conversation_id: String,
         updated_tasks: Vec<api::Task>,
         conversation_data: AgentConversationData,
+        committed: Option<futures::channel::oneshot::Sender<bool>>,
     },
     /// Persists read-time-derived conversation summaries for rows written
     /// before the `summary` column existed.

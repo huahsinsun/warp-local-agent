@@ -564,7 +564,9 @@ impl BlocklistAIHistoryModel {
                         self.agent_id_to_conversation_id
                             .insert(agent_id.to_owned(), conversation_id);
                     }
-                    if let Some(token) = data.server_conversation_token.as_ref() {
+                    if let Some(token) = data.server_conversation_token.as_ref()
+                        && data.local_agent.is_none()
+                    {
                         self.server_token_to_conversation_id
                             .insert(ServerConversationToken::new(token.clone()), conversation_id);
                     }
@@ -667,8 +669,14 @@ impl BlocklistAIHistoryModel {
                     .unwrap_or_default();
                 let server_conversation_token = conversation_data
                     .as_ref()
+                    .filter(|data| data.local_agent.is_none())
                     .and_then(|data| data.server_conversation_token.as_ref())
                     .map(|token| ServerConversationToken::new(token.clone()));
+                let initial_working_directory = conversation_data
+                    .as_ref()
+                    .and_then(|data| data.local_agent.as_ref())
+                    .and_then(|local_agent| local_agent.working_directory.clone())
+                    .or(initial_working_directory);
 
                 Some((
                     conversation_id,

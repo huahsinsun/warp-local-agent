@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use chrono::Local;
 use futures::channel::oneshot;
@@ -15,11 +15,14 @@ use warpui::{ModelContext, SingletonEntity as _};
 
 use super::external_harness::ExternalHarnessTurn;
 use super::{BlocklistAIController, BlocklistAIControllerEvent, RequestInput};
-use crate::ai::agent::conversation::{AIConversationId, ConversationDriver};
+use crate::ai::agent::conversation::AIConversationId;
 use crate::ai::agent::{CancellationReason, RenderableAIError};
 use crate::ai::blocklist::BlocklistAIHistoryModel;
 use crate::ai::llms::LLMId;
 use crate::ai::local_agent::{ExecutionBinding, ModelConfig, Pi, PiEvent, Problem};
+use crate::persistence::model::LocalAgentTurnOutcome;
+
+const HISTORY_COMMIT_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub(super) struct LocalAgentSession {
     binding: Result<ExecutionBinding, Problem>,
@@ -51,21 +54,25 @@ impl BlocklistAIController {
         id: AIConversationId,
         ctx: &mut ModelContext<Self>,
     ) {
-        self.local_agent_sessions
-            .entry(id)
-            .or_insert_with(|| LocalAgentSession {
-                binding: ExecutionBinding::capture(
-                    &self.terminal_model.lock(),
-                    self.active_session.as_ref(ctx),
-                    ctx,
-                ),
-                config: None,
-                pi: None,
-                turn: None,
-            });
+        if self.local_agent_sessions.contains_key(&id) {
+            return;
+        }
+        let binding = ExecutionBinding::capture(
+            &self.terminal_model.lock(),
+            self.active_session.as_ref(ctx),
+            ctx,
+        );
         BlocklistAIHistoryModel::handle(ctx).update(ctx, |history, _| {
-            history.set_driver_for_conversation(id, ConversationDriver::LocalAgent);
+            if let Some(conversation) = history.conversation_mut(&id) {
+                let record = conversation.local_agent_history_mut();
+                if let Ok(binding) = &binding {
+                    record.binding = serde_json::to_value(binding).ok();
+                    record.working_directory = Some(binding.cwd().into_owned());
+                }
+            }
         });
+        self.local_agent_sessions
+            .insert(id, LocalAgentSession::new(binding));
     }
 
     pub(super) fn send_local_agent_query(
@@ -82,11 +89,23 @@ impl BlocklistAIController {
         };
         let empty_conversation = conversation.exchange_count() == 0;
         let root_task = conversation.get_root_task_id().clone();
+        let pi_session_id = conversation
+            .local_agent_history()
+            .and_then(|record| record.pi_session_id.clone());
         if !self.local_agent_sessions.contains_key(&id) {
-            if !empty_conversation {
+            if conversation.driver().is_local_agent() {
+                let binding = conversation
+                    .local_agent_history()
+                    .and_then(|record| record.binding.clone())
+                    .and_then(|binding| serde_json::from_value(binding).ok())
+                    .ok_or(Problem::OriginalEnvironmentUnavailable);
+                self.local_agent_sessions
+                    .insert(id, LocalAgentSession::new(binding));
+            } else if empty_conversation {
+                self.bind_local_agent_conversation(id, ctx);
+            } else {
                 return false;
             }
-            self.bind_local_agent_conversation(id, ctx);
         }
         let session = self
             .local_agent_sessions
@@ -168,7 +187,10 @@ impl BlocklistAIController {
             }))),
         );
         let stream_id = turn.harness.stream_id.clone();
+        let request_id = turn.harness.request_id.clone();
+        Self::set_local_agent_turn_outcome(id, request_id, LocalAgentTurnOutcome::Running, ctx);
         self.apply_external_harness_event(&stream_id, client_actions(actions), ctx);
+        self.persist_local_agent_transcript(id, ctx);
         self.local_agent_sessions
             .get_mut(&id)
             .expect("session was bound")
@@ -186,10 +208,21 @@ impl BlocklistAIController {
             async move {
                 let run = async {
                     if let Some((binding, config, authorization)) = startup.map_err(|problem| (problem, true))? {
-                        pi = Some(Box::new(Pi::start(binding, id.to_string(), config, authorization).await
+                        pi = Some(Box::new(Pi::start(binding, id.to_string(), pi_session_id, config, authorization).await
                             .map_err(|problem| (problem, true))?));
                     }
-                    pi.as_mut().expect("Pi is ready").prompt(query, move |event| {
+                    let pi = pi.as_mut().expect("Pi is ready");
+                    let session_id = pi.session_id().to_string();
+                    let committed = spawner.spawn(move |controller, ctx| {
+                        controller.commit_local_agent_prompt(id, &session_id, ctx)
+                    }).await.map_err(|_| (Problem::HistoryUnavailable, true))?
+                        .map_err(|problem| (problem, true))?;
+                    if let Some(committed) = committed
+                        && !matches!(tokio::time::timeout(HISTORY_COMMIT_TIMEOUT, committed).await, Ok(Ok(true)))
+                    {
+                        return Err((Problem::HistoryUnavailable, true));
+                    }
+                    pi.prompt(query, move |event| {
                         let spawner = spawner.clone();
                         async move {
                             spawner.spawn(move |controller, ctx| controller.apply_pi_event(id, event, ctx))
@@ -252,6 +285,7 @@ impl BlocklistAIController {
             PiEvent::Text { block, delta } => turn.text_delta(block, delta),
             PiEvent::AssistantMessageEnded => {
                 turn.output_messages.clear();
+                self.persist_local_agent_transcript(id, ctx);
                 return;
             }
         };
@@ -273,6 +307,13 @@ impl BlocklistAIController {
             return;
         };
         let stream_id = turn.harness.stream_id;
+        let outcome = match &result {
+            TurnResult::Completed(_) => LocalAgentTurnOutcome::Completed,
+            TurnResult::Failed { problem, .. } => LocalAgentTurnOutcome::Failed(problem.to_string()),
+            TurnResult::Stopped => LocalAgentTurnOutcome::Stopped,
+        };
+        let terminal_surface_id = self.terminal_surface_id;
+        Self::set_local_agent_turn_outcome(id, turn.harness.request_id, outcome, ctx);
         match result {
             TurnResult::Completed(pi) => {
                 session.pi = Some(pi);
@@ -295,7 +336,6 @@ impl BlocklistAIController {
                 let error = RenderableAIError::AgentStreamFailure {
                     error_message: problem.to_string(),
                 };
-                let terminal_surface_id = self.terminal_surface_id;
                 BlocklistAIHistoryModel::handle(ctx).update(ctx, |history, ctx| {
                     history.mark_response_stream_completed_with_error(
                         error,
@@ -316,6 +356,62 @@ impl BlocklistAIController {
             TurnResult::Stopped => {
                 self.cancel_external_harness_turn(&stream_id, turn.cancellation_reason, ctx);
             }
+        }
+    }
+
+    fn set_local_agent_turn_outcome(
+        id: AIConversationId,
+        request_id: String,
+        outcome: LocalAgentTurnOutcome,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        BlocklistAIHistoryModel::handle(ctx).update(ctx, |history, _| {
+            if let Some(conversation) = history.conversation_mut(&id) {
+                conversation
+                    .local_agent_history_mut()
+                    .turns
+                    .insert(request_id, outcome);
+            }
+        });
+    }
+
+    fn persist_local_agent_transcript(&self, id: AIConversationId, ctx: &mut ModelContext<Self>) {
+        BlocklistAIHistoryModel::handle(ctx).update(ctx, |history, ctx| {
+            if let Some(conversation) = history.conversation_mut(&id) {
+                conversation.write_updated_conversation_state(ctx);
+            }
+        });
+    }
+
+    fn commit_local_agent_prompt(
+        &self,
+        id: AIConversationId,
+        session_id: &str,
+        ctx: &mut ModelContext<Self>,
+    ) -> Result<Option<oneshot::Receiver<bool>>, Problem> {
+        BlocklistAIHistoryModel::handle(ctx).update(ctx, |history, ctx| {
+            let conversation = history.conversation_mut(&id).ok_or(Problem::HistoryUnavailable)?;
+            let record = conversation.local_agent_history_mut();
+            if record.binding.is_none() {
+                return Err(Problem::OriginalEnvironmentUnavailable);
+            }
+            match record.pi_session_id.as_deref() {
+                Some(expected) if expected != session_id => return Err(Problem::SessionUnavailable),
+                Some(_) => {}
+                None => record.pi_session_id = Some(session_id.to_owned()),
+            }
+            conversation.commit_local_agent_prompt(ctx)
+        })
+    }
+}
+
+impl LocalAgentSession {
+    fn new(binding: Result<ExecutionBinding, Problem>) -> Self {
+        Self {
+            binding,
+            config: None,
+            pi: None,
+            turn: None,
         }
     }
 }

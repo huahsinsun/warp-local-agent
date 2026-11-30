@@ -248,6 +248,9 @@ impl TerminalView {
         }
 
         let target_dir = match cloud_conversation {
+            CloudConversationData::Oz(conversation) if conversation.driver().is_local_agent() => {
+                return RestorationDirState::Unchanged;
+            }
             CloudConversationData::Oz(conversation) => {
                 conversation.initial_working_directory().or_else(|| {
                     conversation
@@ -944,6 +947,7 @@ impl TerminalView {
             last_event_sequence: None,
             pinned: false,
             use_warp_credits_instead_of_chatgpt: false,
+            local_agent: None,
         };
 
         // We already early-return for empty `tasks` above, so the strict

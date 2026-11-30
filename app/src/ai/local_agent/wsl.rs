@@ -82,7 +82,12 @@ pub(super) struct GuestProcessScope {
 }
 
 impl GuestProcessScope {
-    pub fn launch(binding: &WslBinding, session: &str, model: &str) -> Result<(Command, Self), Problem> {
+    pub fn launch(
+        binding: &WslBinding,
+        session: &str,
+        resume: bool,
+        model: &str,
+    ) -> Result<(Command, Self), Problem> {
         let prompt = &binding.prompt;
         let session = Uuid::parse_str(session).map_err(|_| Problem::SessionUnavailable)?;
         let scope = Self {
@@ -104,7 +109,7 @@ impl GuestProcessScope {
         scope.guest_script(&mut command, "start");
         command.args([
             &prompt.cwd, &prompt.path, prompt.virtual_env.as_deref().unwrap_or_default(),
-            &binding.shell, &session.to_string(), model,
+            &binding.shell, &session.to_string(), model, if resume { "resume" } else { "new" },
         ]);
         Ok((command, scope))
     }
@@ -152,6 +157,7 @@ impl GuestProcessScope {
             "warp-local-agent:incompatible" => self.incompatible(),
             "warp-local-agent:profile" => Problem::SettingsUnavailable,
             "warp-local-agent:session" => Problem::SessionUnavailable,
+            "warp-local-agent:busy" => Problem::SessionBusy,
             _ => self.unavailable(),
         }
     }

@@ -33,6 +33,44 @@ pub const IMPL_CODE_DIFF_OUTPUT_FILE_ENV_VAR: &str = "IMPL_CODE_DIFF_OUTPUT_FILE
 
 use super::hydrate_ai_conversation_assertion;
 
+#[cfg(windows)]
+pub fn reopen_local_agent_history(id: &str) -> TestStep {
+    use warpui::TypedActionView as _;
+
+    use crate::ai::agent::conversation::AIConversationId;
+    use crate::integration_testing::view_getters::workspace_view;
+    use crate::workspace::{RestoreConversationLayout, WorkspaceAction};
+
+    let conversation_id = AIConversationId::try_from(id.to_owned()).unwrap();
+    new_step_with_default_assertions("Open the previous Local Agent conversation")
+        .with_action(move |app, window_id, _| {
+            workspace_view(app, window_id).update(app, |workspace, ctx| {
+                workspace.handle_action(
+                    &WorkspaceAction::RestoreOrNavigateToConversation {
+                        pane_view_locator: None,
+                        window_id: None,
+                        conversation_id,
+                        terminal_view_id: None,
+                        restore_layout: Some(RestoreConversationLayout::ActivePane),
+                    },
+                    ctx,
+                );
+            });
+        })
+}
+
+#[cfg(windows)]
+pub fn checkpoint_active_local_agent_conversation(action: impl Fn(String) + 'static) -> TestStep {
+    new_step_with_default_assertions("End the first process during the pending reply")
+        .with_action(move |app, window_id, _| {
+            let terminal = terminal_view(app, window_id, 0, 0);
+            let conversation = BlocklistAIHistoryModel::as_ref(app)
+                .active_conversation(terminal.id())
+                .expect("The checkpoint requires an active conversation");
+            action(conversation.id().to_string());
+        })
+}
+
 /// Assumes that the terminal input is currently not in AI input mode.
 pub fn enter_agent_view() -> TestStep {
     new_step_with_default_assertions("Enter Agent View")

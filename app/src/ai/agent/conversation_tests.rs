@@ -58,7 +58,47 @@ fn conversation_data_with_usage_metadata(
         last_event_sequence: None,
         pinned: false,
         use_warp_credits_instead_of_chatgpt: false,
+        local_agent: None,
     }
+}
+
+#[test]
+fn local_history_marks_the_interrupted_turn_and_keeps_its_partial_answer() {
+    let data = serde_json::from_value(serde_json::json!({
+        "local_agent": {"turns": {"interrupted-request": "running"}}
+    }))
+    .unwrap();
+    let conversation = AIConversation::new_restored(
+        AIConversationId::new(),
+        vec![api::Task {
+            id: "root-task".to_owned(),
+            messages: vec![
+                user_query_message("user", "interrupted-request", "Change the test file."),
+                api::Message {
+                    id: "answer".to_owned(),
+                    task_id: "root-task".to_owned(),
+                    request_id: "interrupted-request".to_owned(),
+                    message: Some(api::message::Message::AgentOutput(api::message::AgentOutput {
+                        text: "The first edit is on disk.".to_owned(),
+                    })),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }],
+        Some(data),
+    )
+    .unwrap();
+
+    let exchange = conversation.root_task_exchanges().next().unwrap();
+    assert_eq!(conversation.driver(), ConversationDriver::LocalAgent);
+    assert_eq!(conversation.status(), &ConversationStatus::Error);
+    assert_eq!(
+        conversation.status_error_message().as_deref(),
+        Some("This turn was interrupted. The outcome of tools without a reported result is unknown.")
+    );
+    assert_eq!(exchange.format_input_for_copy(), "Change the test file.");
+    assert_eq!(exchange.format_output_for_copy(None), "The first edit is on disk.");
 }
 
 fn conversation_data_with_billed_cost(
