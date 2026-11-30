@@ -2131,7 +2131,7 @@ pub(crate) fn initialize_app(
             );
         });
         ctx.add_singleton_model(|_| DetectedRepositories::default());
-        if let Some(home_dir) = dirs::home_dir() {
+        if let Some(home_dir) = warp_core::paths::home_dir() {
             ctx.add_singleton_model(|ctx| HomeDirectoryWatcher::new(home_dir, ctx));
         } else {
             log::info!("Home directory not found; skipping HomeDirectoryWatcher registration");

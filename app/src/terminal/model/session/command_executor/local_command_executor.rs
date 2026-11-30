@@ -235,7 +235,9 @@ impl LocalCommandExecutor {
             ShellType::PowerShell => Some("-Login"),
             // Windows PowerShell 5.1 does not support `-Login` and loads the user's profile by default.
             #[cfg(windows)]
-            ShellType::PowerShell => None,
+            ShellType::PowerShell => {
+                warp_core::paths::has_isolated_windows_test_profile().then_some("-NoProfile")
+            }
         };
 
         self.execute_local_command_internal(

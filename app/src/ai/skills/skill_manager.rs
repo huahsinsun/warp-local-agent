@@ -237,7 +237,7 @@ impl SkillManager {
 
     /// Returns the parsed home skills currently cached by the local watcher.
     pub fn home_skills(&self) -> impl Iterator<Item = &ParsedSkill> + '_ {
-        dirs::home_dir()
+        warp_core::paths::home_dir()
             .map(LocalOrRemotePath::Local)
             .into_iter()
             .filter_map(|home_dir| self.directory_skills.get(&home_dir))
@@ -497,7 +497,7 @@ impl SkillManager {
         path_origin: &SkillPathOrigin,
     ) -> Option<LocalOrRemotePath> {
         match path_origin {
-            SkillPathOrigin::Local => dirs::home_dir().map(LocalOrRemotePath::Local),
+            SkillPathOrigin::Local => warp_core::paths::home_dir().map(LocalOrRemotePath::Local),
             SkillPathOrigin::Remote { host_id } => {
                 self.remote_home_directories.get(host_id).cloned()
             }
@@ -507,7 +507,7 @@ impl SkillManager {
 
     fn is_home_directory(&self, path: &LocalOrRemotePath) -> bool {
         match path {
-            LocalOrRemotePath::Local(path) => dirs::home_dir().as_ref() == Some(path),
+            LocalOrRemotePath::Local(path) => warp_core::paths::home_dir().as_ref() == Some(path),
             LocalOrRemotePath::Remote(remote_path) => self
                 .remote_home_directories
                 .get(&remote_path.host_id)
@@ -625,7 +625,7 @@ impl SkillManager {
     /// a known provider directory structure: the skills are indexed under the local home
     /// directory bucket wherever their files live.
     pub fn add_home_tier_skills(&mut self, skills: Vec<ParsedSkill>) {
-        let Some(home_dir) = dirs::home_dir() else {
+        let Some(home_dir) = warp_core::paths::home_dir() else {
             log::warn!("Home directory unavailable; cannot register home-tier skills");
             return;
         };

@@ -31,6 +31,7 @@ pub struct Builder {
     inner: integration::Builder,
     setup: Option<integration::SetupFn>,
     user_prefs: HashMap<String, String>,
+    isolated_windows_profile: bool,
 }
 
 impl Default for Builder {
@@ -52,6 +53,7 @@ impl Builder {
             inner: builder,
             setup: None,
             user_prefs: Default::default(),
+            isolated_windows_profile: false,
         }
     }
 
@@ -162,15 +164,31 @@ impl Builder {
         }
     }
 
+    /// Allows a PowerShell integration case to run on Windows with a temporary app profile.
+    pub fn with_isolated_windows_profile(self) -> Self {
+        Self {
+            isolated_windows_profile: true,
+            ..self
+        }
+    }
+
+    pub fn supports_current_platform(&self) -> bool {
+        cfg!(unix) || (cfg!(windows) && self.isolated_windows_profile)
+    }
+
     pub fn build(self, test_name: &str, create_temp_dir_for_test: bool) -> TestDriver {
+        assert!(self.supports_current_platform());
         let Self {
             inner,
             mut setup,
             user_prefs,
+            ..
         } = self;
 
         let inner = inner.with_setup(move |utils| {
             let dir = utils.test_dir();
+            #[cfg(windows)]
+            isolate_windows_profile(utils, &dir);
             write_rc_files_for_test(
                 &dir,
                 "",
@@ -221,4 +239,34 @@ impl Builder {
 
         driver
     }
+}
+
+#[cfg(windows)]
+fn isolate_windows_profile(utils: &mut TestSetupUtils, dir: &std::path::Path) {
+    use warp::terminal::available_shells::AvailableShell;
+    use warp::terminal::local_tty::shell::{ShellStarter, ShellStarterSourceOrWslName};
+    use warp::terminal::shell::ShellType;
+
+    let starter = ShellStarter::init(AvailableShell::default());
+    let Some(ShellStarterSourceOrWslName::Source(shell)) = starter else {
+        panic!("Windows integration tests require a local PowerShell executable");
+    };
+    assert_eq!(
+        ShellStarter::from(shell).shell_type(),
+        ShellType::PowerShell,
+        "Windows integration tests require a local PowerShell executable"
+    );
+    let root = std::path::absolute(dir).expect("Could not resolve the Windows test directory");
+    warp_core::paths::set_windows_integration_test_root(root);
+    let home = warp_core::paths::home_dir().expect("The Windows test home was set by test setup");
+    let roaming = home.join("AppData").join("Roaming");
+    let local = home.join("AppData").join("Local");
+    std::fs::create_dir_all(&roaming).expect("Could not create temporary roaming app data");
+    std::fs::create_dir_all(&local).expect("Could not create temporary local app data");
+    utils.set_env("WARP_INTEGRATION", Some("1"));
+    utils.set_env("WARP_INTEGRATION_POWERSHELL_HOME", Some(&home));
+    utils.set_env("HOME", Some(&home));
+    utils.set_env("USERPROFILE", Some(home));
+    utils.set_env("APPDATA", Some(roaming));
+    utils.set_env("LOCALAPPDATA", Some(local));
 }

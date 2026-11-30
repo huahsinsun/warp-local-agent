@@ -320,6 +320,10 @@ async fn capture_interactive_shell_env(
             command.args(["-i", "-l", "-c", command_str.as_str()]);
         }
         ShellType::PowerShell => {
+            #[cfg(windows)]
+            if warp_core::paths::has_isolated_windows_test_profile() {
+                command.arg("-NoProfile");
+            }
             // Note: we intentionally omit `-Login` here. PowerShell 5.1
             // (`powershell.exe`) does not support it, and on Windows the
             // PATH is managed via system/user environment variables rather
@@ -330,7 +334,7 @@ async fn capture_interactive_shell_env(
     }
 
     // Set HOME to ensure shell can expand ~ in rc files
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = warp_core::paths::home_dir() {
         command.env("HOME", home);
     }
 

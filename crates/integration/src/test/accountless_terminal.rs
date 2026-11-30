@@ -50,6 +50,7 @@ pub fn test_accountless_terminal_with_unreachable_server() -> Builder {
 
 fn accountless_terminal(addr: SocketAddr) -> Builder {
     Builder::new()
+        .with_isolated_windows_profile()
         .with_setup(move |_| {
             ChannelState::enable_accountless();
             ChannelState::override_server_root_url(format!("http://{addr}")).unwrap();

@@ -141,7 +141,7 @@ pub fn extract_skill_parent_directory(
             .and_then(Path::parent)
             .is_some_and(|parent| warp_managed_skill_dirs().iter().any(|dir| parent == dir));
     if is_warp_home_skill {
-        return dirs::home_dir()
+        return warp_core::paths::home_dir()
             .map(LocalOrRemotePath::Local)
             .ok_or_else(|| {
                 anyhow::anyhow!("Home directory not available for {}", path.display_path())

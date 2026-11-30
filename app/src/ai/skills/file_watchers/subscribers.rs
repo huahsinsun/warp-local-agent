@@ -99,7 +99,7 @@ impl RepositorySubscriber for HomeSkillSubscriber {
     ) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
         // For a home skills directory, this is the provider directory. E.g. ~/.agents
         let repo_path = repository.root_dir().to_local_path_lossy();
-        let home_dir = dirs::home_dir();
+        let home_dir = warp_core::paths::home_dir();
         let tx = self.message_tx.clone();
 
         Box::pin(async move {

@@ -95,7 +95,7 @@ impl GlobalRules {
             return;
         }
 
-        let Some(home_dir) = dirs::home_dir() else {
+        let Some(home_dir) = warp_core::paths::home_dir() else {
             log::debug!("Home directory not found; skipping global rules indexing");
             return;
         };

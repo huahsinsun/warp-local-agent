@@ -14,3 +14,10 @@ $env:WARP_DATA_PROFILE = [Guid]::NewGuid().ToString('N')
 `WARP_DATA_PROFILE` creates a fresh development profile. Use the same value to check relaunch behavior with saved settings and sessions.
 
 Accountless mode opens a terminal on first launch. Shell commands and their subprocesses use the host's network normally. Warp service connections are disabled inside the desktop app.
+
+Run the GUI regressions directly on Windows with PowerShell available. Each case runs in a temporary Warp and PowerShell profile.
+
+```powershell
+cargo run --locked -p integration --bin integration -- test_accountless_terminal_with_reachable_server
+cargo run --locked -p integration --bin integration -- test_accountless_terminal_with_unreachable_server
+```

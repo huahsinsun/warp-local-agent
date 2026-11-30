@@ -1088,7 +1088,15 @@ $null = New-Module -Name Warp-Module -ScriptBlock {
     # Source the user's RC files
     # https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_profiles?view=powershell-7.4#profile-types-and-locations
     # https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_profiles?view=powershell-7.4#the-profile-variable
-    foreach ($file in @($PROFILE.AllUsersAllHosts, $PROFILE.AllUsersCurrentHost, $PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost)) {
+    $profiles = if ($env:WARP_INTEGRATION -eq '1' -and $env:WARP_INTEGRATION_POWERSHELL_HOME) {
+        $integrationHome = $env:WARP_INTEGRATION_POWERSHELL_HOME
+        Set-Variable -Name HOME -Scope Global -Value $integrationHome -Force
+        Set-PSReadLineOption -HistorySavePath (Join-Path $integrationHome 'PSReadLine_history.txt')
+        Join-Path $integrationHome 'Microsoft.PowerShell_profile.ps1'
+    } else {
+        @($PROFILE.AllUsersAllHosts, $PROFILE.AllUsersCurrentHost, $PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost)
+    }
+    foreach ($file in $profiles) {
         if ([System.IO.File]::Exists($file)) {
             try {
                 . $file
@@ -1126,7 +1134,7 @@ $null = New-Module -Name Warp-Module -ScriptBlock {
     $global:_warpOriginalPrompt = $function:global:prompt
 
     Warp-Finish-Bootstrap -rcStartTime $rcStartTime -rcEndTime $rcEndTime
-    Remove-Variable -Name enterHandler, ctrlcHandler, rcStartTime, rcEndTime -Scope global -ErrorAction Ignore
+    Remove-Variable -Name enterHandler, ctrlcHandler, rcStartTime, rcEndTime, profiles, integrationHome -Scope global -ErrorAction Ignore
 
     # Restore the process's original execution policy now that the user's RC files have been loaded.
     if ($global:_warp_PSProcessExecPolicy -ne $null) {

@@ -501,7 +501,7 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
     {
         return Some(PathBuf::from(home));
     }
-    dirs::home_dir()
+    warp_core::paths::home_dir()
 }
 
 pub(crate) fn home_config_file_path(provider: MCPProvider) -> Option<PathBuf> {

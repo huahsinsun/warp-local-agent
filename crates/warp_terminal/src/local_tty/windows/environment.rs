@@ -53,8 +53,10 @@ pub(super) fn get_shell_environment_variables(options: &PtyOptions) -> Vec<u16> 
         })
         .collect();
 
-    add_local_machine_env(&mut env);
-    add_user_env(&mut env);
+    if !warp_core::paths::has_isolated_windows_test_profile() {
+        add_local_machine_env(&mut env);
+        add_user_env(&mut env);
+    }
 
     env.insert(
         map_key(HONOR_PS1_NAME.into()),

@@ -96,7 +96,7 @@ impl SkillWatcher {
     }
 
     pub fn new(ctx: &mut ModelContext<Self>, watcher_event_tx: Sender<SkillWatcherEvent>) -> Self {
-        Self::new_internal(ctx, watcher_event_tx, dirs::home_dir())
+        Self::new_internal(ctx, watcher_event_tx, warp_core::paths::home_dir())
     }
 
     /// Test-only constructor that skips home-directory watching so tests are not

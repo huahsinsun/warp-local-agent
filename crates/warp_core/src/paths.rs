@@ -15,6 +15,8 @@
 //! returning a relative path.
 
 use std::path::{Path, PathBuf};
+#[cfg(all(windows, feature = "integration_tests"))]
+use std::sync::OnceLock;
 
 use cfg_if::cfg_if;
 use directories::BaseDirs;
@@ -31,6 +33,42 @@ pub const WARP_CONFIG_DIR: &str = ".warp";
 /// The name of the folder that stores Warp execution logs and network logs.
 /// This is currently only used on Windows to maintain backwards compatibility.
 pub const WARP_LOGS_DIR: &str = "logs";
+
+#[cfg(all(windows, feature = "integration_tests"))]
+static WINDOWS_INTEGRATION_TEST_ROOT: OnceLock<PathBuf> = OnceLock::new();
+
+/// Installs the temporary profile before resolving any Windows app paths.
+#[cfg(all(windows, feature = "integration_tests"))]
+pub fn set_windows_integration_test_root(root: PathBuf) {
+    assert!(
+        root.is_absolute(),
+        "The integration test root must be absolute"
+    );
+    WINDOWS_INTEGRATION_TEST_ROOT
+        .set(root)
+        .expect("The integration test root was already set");
+}
+
+#[cfg(windows)]
+pub fn has_isolated_windows_test_profile() -> bool {
+    #[cfg(feature = "integration_tests")]
+    {
+        WINDOWS_INTEGRATION_TEST_ROOT.get().is_some()
+    }
+    #[cfg(not(feature = "integration_tests"))]
+    {
+        false
+    }
+}
+
+/// Returns the home directory used for Warp's file-based configuration discovery.
+pub fn home_dir() -> Option<PathBuf> {
+    #[cfg(all(windows, feature = "integration_tests"))]
+    if let Some(root) = WINDOWS_INTEGRATION_TEST_ROOT.get() {
+        return Some(root.join("home"));
+    }
+    dirs::home_dir()
+}
 
 fn base_warp_config_dir_name() -> String {
     match ChannelState::channel() {
@@ -64,7 +102,7 @@ pub fn warp_home_config_dir_name() -> String {
 /// Warp-authored, user-facing config under a `.warp*` directory in the home directory instead of
 /// using the platform XDG/AppData project directories.
 pub fn warp_home_config_dir() -> Option<PathBuf> {
-    dirs::home_dir().map(|home_dir| home_dir.join(warp_home_config_dir_name()))
+    home_dir().map(|home_dir| home_dir.join(warp_home_config_dir_name()))
 }
 
 pub fn warp_home_skills_dir() -> Option<PathBuf> {
@@ -246,6 +284,10 @@ pub fn tui_mcp_config_file_path() -> PathBuf {
 /// Returns the base directory for general config files. Useful for accessing the config files for
 /// other programs.
 pub fn base_config_dir() -> PathBuf {
+    #[cfg(all(windows, feature = "integration_tests"))]
+    if let Some(root) = WINDOWS_INTEGRATION_TEST_ROOT.get() {
+        return root.join("home").join("AppData").join("Roaming");
+    }
     BaseDirs::new()
         .map(|dirs| dirs.config_dir().to_owned())
         .unwrap_or_default()
@@ -365,6 +407,11 @@ fn project_dirs_for_app_id(
     app_id: AppId,
     data_profile: Option<&str>,
 ) -> Option<directories::ProjectDirs> {
+    #[cfg(all(windows, feature = "integration_tests"))]
+    if let Some(root) = WINDOWS_INTEGRATION_TEST_ROOT.get() {
+        // Joining an absolute project path bypasses the Windows Known Folders.
+        return directories::ProjectDirs::from_path(root.join("warp"));
+    }
     cfg_if::cfg_if! {
         if #[cfg(any(target_os = "linux", target_os = "freebsd"))] {
             // Adjust the base application name so that we end up with

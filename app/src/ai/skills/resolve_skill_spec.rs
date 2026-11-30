@@ -298,7 +298,7 @@ fn resolve_unqualified(
 
     // Get all skill paths matching the requested name from the cache.
     let all_matching_paths = skill_manager.skill_paths_by_name(&spec.skill_identifier);
-    let home_dir = dirs::home_dir();
+    let home_dir = warp_core::paths::home_dir();
 
     // Per the skills spec, home directory skills take precedence over project skills.
     // Check home directory skills first.

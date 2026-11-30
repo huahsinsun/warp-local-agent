@@ -1,5 +1,5 @@
 use registry::register_uri_handler;
-use warp_core::channel::ChannelState;
+use warp_core::channel::{Channel, ChannelState};
 #[cfg(feature = "release_bundle")]
 use warp_errors::report_error;
 use warpui::AppContext;
@@ -77,6 +77,9 @@ pub fn pass_startup_args_to_existing_instance(
 }
 
 pub(super) fn init(_ctx: &mut AppContext) {
+    if ChannelState::channel() == Channel::Integration {
+        return;
+    }
     #[cfg(feature = "release_bundle")]
     _ctx.add_singleton_model(SingleInstanceManager::new);
     if !ChannelState::is_accountless() || ChannelState::data_profile().is_none() {
