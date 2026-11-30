@@ -14,6 +14,7 @@ use tokio::time;
 use version_compare::Cmp;
 
 use super::proxy::ModelProxy;
+use super::wsl::GuestProcessScope;
 use super::{ExecutionBinding, ModelConfig, Problem};
 
 const PROVIDER: &str = "warp-local";
@@ -29,8 +30,9 @@ pub(crate) struct Pi {
     output: BufReader<ChildStdout>,
     child: Child,
     job: JobGuard,
+    guest_scope: Option<GuestProcessScope>,
     proxy: ModelProxy,
-    _profile: TempDir,
+    _profile: Option<TempDir>,
     request_number: u64,
 }
 
@@ -41,19 +43,6 @@ impl Pi {
         config: ModelConfig,
         authorization: Option<HeaderValue>,
     ) -> Result<Self, Problem> {
-        if !binding.cwd.is_dir() {
-            return Err(Problem::WorkingDirectoryUnavailable);
-        }
-        let launch = WindowsPi::find(&binding.path)?;
-        let root = warp_core::paths::state_dir().join("local-agent");
-        let profiles_dir = root.join("profiles").join("windows");
-        let session_dir = root.join("sessions").join("windows").join(session);
-        std::fs::create_dir_all(&profiles_dir).map_err(|_| Problem::SettingsUnavailable)?;
-        std::fs::create_dir_all(&session_dir).map_err(|_| Problem::SettingsUnavailable)?;
-        let profile =
-            tempfile::tempdir_in(&profiles_dir).map_err(|_| Problem::SettingsUnavailable)?;
-        launch.verify_version(&binding, profile.path()).await?;
-
         let proxy = ModelProxy::start(&config, authorization).await?;
         let models = json!({
             "providers": {
@@ -71,53 +60,52 @@ impl Pi {
                 },
             },
         });
-        std::fs::write(profile.path().join("models.json"), models.to_string())
-            .map_err(|_| Problem::SettingsUnavailable)?;
-
-        let session_file = existing_session(&session_dir)?;
-        let mut command = launch.command(&binding.path, profile.path(), &binding.cwd, true);
-        command
-            .args([
-                "--mode",
-                "rpc",
-                "--no-approve",
-                "--no-extensions",
-                "--no-mcp",
-                "--no-skills",
-                "--no-prompt-templates",
-                "--provider",
-                PROVIDER,
-                "--model",
-                &config.model,
-                "--tools",
-                "read,powershell,edit,write",
-                "--session-dir",
-            ])
-            .arg(&session_dir);
-        if let Some(session_file) = session_file {
-            command.arg("--session").arg(session_file);
-        }
+        let (mut command, profile, guest_scope) = match &binding {
+            ExecutionBinding::Windows { cwd, path } => {
+                let (command, profile) = WindowsPi::prepare(cwd, path, &session, &config.model, &models).await?;
+                (command, Some(profile), None)
+            }
+            ExecutionBinding::Wsl(binding) => {
+                let (command, scope) = GuestProcessScope::launch(binding, &session, &config.model)?;
+                (command, None, Some(scope))
+            }
+        };
+        let launch_error = || guest_scope.as_ref()
+            .map_or(Problem::PiIncompatible, GuestProcessScope::unavailable);
         let (mut child, job) = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn_in_job()
-            .map_err(|_| Problem::PiIncompatible)?;
-        let input = child.stdin.take().ok_or(Problem::PiIncompatible)?;
-        let output = child.stdout.take().ok_or(Problem::PiIncompatible)?;
+            .map_err(|_| launch_error())?;
+        let input = child.stdin.take().ok_or_else(launch_error)?;
+        let output = child.stdout.take().ok_or_else(launch_error)?;
         let mut pi = Self {
             input,
             output: BufReader::new(output),
             child,
             job,
+            guest_scope,
             proxy,
             _profile: profile,
             request_number: 0,
         };
-        time::timeout(RPC_TIMEOUT, pi.initialize(&config.model))
-            .await
-            .map_err(|_| Problem::PiIncompatible)?
-            .map_err(|_| Problem::PiIncompatible)?;
+        let result = time::timeout(RPC_TIMEOUT, async {
+            if let ExecutionBinding::Wsl(binding) = &binding
+                && let Some(scope) = &pi.guest_scope
+            {
+                scope.prepare(&binding.shell, &models, &mut pi.input, &mut pi.output).await?;
+            }
+            pi.initialize(&config.model).await.map_err(|_| pi.incompatible())
+        }).await.unwrap_or_else(|_| Err(pi.incompatible()));
+        if let Err(problem) = result {
+            pi.stop().await;
+            return Err(problem);
+        }
         Ok(pi)
+    }
+
+    fn incompatible(&self) -> Problem {
+        self.guest_scope.as_ref().map_or(Problem::PiIncompatible, GuestProcessScope::incompatible)
     }
 
     async fn initialize(&mut self, model: &str) -> Result<(), Problem> {
@@ -211,15 +199,20 @@ impl Pi {
     }
 
     pub async fn stop(mut self) -> bool {
+        let guest_stopped = match self.guest_scope.as_mut() {
+            Some(scope) => scope.stop().await,
+            None => true,
+        };
         self.job.terminate();
-        time::timeout(Duration::from_secs(2), async {
+        let host_stopped = time::timeout(Duration::from_secs(2), async {
             let _ = self.child.status().await;
             while self.job.is_alive() {
                 time::sleep(Duration::from_millis(25)).await;
             }
         })
         .await
-        .is_ok()
+        .is_ok();
+        guest_stopped && host_stopped
     }
 
     async fn call(&mut self, command: &str, arguments: Value) -> Result<Value, Problem> {
@@ -294,6 +287,39 @@ struct WindowsPi {
 }
 
 impl WindowsPi {
+    async fn prepare(
+        cwd: &Path,
+        path: &str,
+        session: &str,
+        model: &str,
+        models: &Value,
+    ) -> Result<(Command, TempDir), Problem> {
+        if !cwd.is_dir() {
+            return Err(Problem::WorkingDirectoryUnavailable);
+        }
+        let launch = Self::find(path)?;
+        let root = warp_core::paths::state_dir().join("local-agent");
+        let profiles_dir = root.join("profiles").join("windows");
+        let session_dir = root.join("sessions").join("windows").join(session);
+        std::fs::create_dir_all(&profiles_dir).map_err(|_| Problem::SettingsUnavailable)?;
+        std::fs::create_dir_all(&session_dir).map_err(|_| Problem::SettingsUnavailable)?;
+        let profile = tempfile::tempdir_in(&profiles_dir).map_err(|_| Problem::SettingsUnavailable)?;
+        launch.verify_version(path, profile.path()).await?;
+        std::fs::write(profile.path().join("models.json"), models.to_string())
+            .map_err(|_| Problem::SettingsUnavailable)?;
+
+        let mut command = launch.command(path, profile.path(), cwd, true);
+        command.args([
+            "--mode", "rpc", "--no-approve", "--no-extensions", "--no-mcp", "--no-skills",
+            "--no-prompt-templates", "--provider", PROVIDER, "--model", model,
+            "--tools", "read,powershell,edit,write", "--session-dir",
+        ]).arg(&session_dir);
+        if let Some(session_file) = existing_session(&session_dir)? {
+            command.arg("--session").arg(session_file);
+        }
+        Ok((command, profile))
+    }
+
     fn find(path: &str) -> Result<Self, Problem> {
         for prefix in env::split_paths(path).filter(|path| path.is_absolute()) {
             let exe = prefix.join("pi.exe");
@@ -337,23 +363,14 @@ impl WindowsPi {
         })
     }
 
-    async fn verify_version(
-        &self,
-        binding: &ExecutionBinding,
-        profile: &Path,
-    ) -> Result<(), Problem> {
-        let mut command = self.command(&binding.path, profile, profile, false);
+    async fn verify_version(&self, path: &str, profile: &Path) -> Result<(), Problem> {
+        let mut command = self.command(path, profile, profile, false);
         let output = time::timeout(RPC_TIMEOUT, command.arg("--version").output())
             .await
             .map_err(|_| Problem::PiIncompatible)?
             .map_err(|_| Problem::PiIncompatible)?;
         let version = String::from_utf8_lossy(&output.stdout);
-        if !output.status.success()
-            || !matches!(
-                version_compare::compare(version.trim(), "1.6.0"),
-                Ok(Cmp::Eq | Cmp::Gt)
-            )
-        {
+        if !output.status.success() || !compatible_version(&version) {
             return Err(Problem::PiIncompatible);
         }
         Ok(())
@@ -380,4 +397,8 @@ impl WindowsPi {
             .kill_on_drop(true);
         command
     }
+}
+
+pub(super) fn compatible_version(version: &str) -> bool {
+    matches!(version_compare::compare(version.trim(), "1.6.0"), Ok(Cmp::Eq | Cmp::Gt))
 }

@@ -648,11 +648,24 @@ pub struct PromptMetadata {
     #[serde(deserialize_with = "empty_string_is_none", default)]
     pub kube_config: Option<String>,
 
+    #[serde(skip_serializing)]
+    pub local_agent_environment: Option<LocalAgentEnvironment>,
+
     pub session_id: HookSessionId,
 
     /// Whether this prompt metadata was emitted after the completion of an in-band command.
     #[serde(default)]
     pub is_after_in_band_command: bool,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct LocalAgentEnvironment(pub String);
+
+impl std::fmt::Debug for LocalAgentEnvironment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<local agent environment>")
+    }
 }
 
 impl PromptMetadata {
@@ -681,6 +694,7 @@ impl Default for PromptMetadata {
             conda_env: Default::default(),
             node_version: Default::default(),
             kube_config: Default::default(),
+            local_agent_environment: Default::default(),
             session_id: Default::default(),
             is_after_in_band_command: Default::default(),
         }

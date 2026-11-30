@@ -340,6 +340,13 @@ function warp_precmd --on-event fish_prompt --on-event fish_posterror
     end
 
     set -l next_block_id "precmd-$WARP_SESSION_ID-$block_id"
+    set -l local_agent_environment ""
+    if test "@@WARP_LOCAL_AGENT_PROMPT@@" = 1; and test -n "$WSL_DISTRO_NAME"; and test -z "$WARP_IS_SSH$SSH_CONNECTION$SSH_CLIENT$SSH_TTY"
+        set local_agent_environment (begin
+            printf '%s\0' "$WSL_DISTRO_NAME" (/usr/bin/id -un) (/usr/bin/id -u) "$PATH" "$VIRTUAL_ENV"
+            builtin pwd -P 2>/dev/null
+        end | /usr/bin/head -c 12289 | /usr/bin/od -An -v -tx1 | /usr/bin/tr -d ' \n')
+    end
     warp_send_json_message "{\"hook\": \"CommandFinished\", \"value\": {\"exit_code\": $exit_code, \"next_block_id\": \"$next_block_id\", \"session_id\": $WARP_SESSION_ID}}"
     warp_maybe_send_reset_grid_osc
 
@@ -357,6 +364,7 @@ function warp_precmd --on-event fish_prompt --on-event fish_posterror
         \"virtual_env\": \"\",
         \"conda_env\": \"\",
         \"node_version\": \"\",
+        \"local_agent_environment\": \"$local_agent_environment\",
         \"session_id\": $WARP_SESSION_ID,
         \"is_after_in_band_command\": true
         }}"
@@ -514,6 +522,7 @@ function warp_precmd --on-event fish_prompt --on-event fish_posterror
       \"virtual_env\": \"$escaped_virtual_env\",
       \"conda_env\": \"$escaped_conda_env\",
       \"node_version\": \"$escaped_node_version\",
+      \"local_agent_environment\": \"$local_agent_environment\",
       \"session_id\": $WARP_SESSION_ID
       }}"
     else
@@ -529,6 +538,7 @@ function warp_precmd --on-event fish_prompt --on-event fish_posterror
       \"virtual_env\": \"$escaped_virtual_env\",
       \"conda_env\": \"$escaped_conda_env\",
       \"node_version\": \"$escaped_node_version\",
+      \"local_agent_environment\": \"$local_agent_environment\",
       \"session_id\": $WARP_SESSION_ID
       }}"
     end

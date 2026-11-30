@@ -9,7 +9,46 @@ use url::Url;
 use warpui::AppContext;
 use warpui_extras::secure_storage::{self, AppContextExt as _};
 
-use super::Problem;
+use super::{Problem, local_wsl_distro};
+use crate::terminal::model::session::Session;
+
+#[derive(Clone)]
+pub(crate) enum ModelEnvironment {
+    Windows,
+    Wsl { distro: String, user: String },
+}
+
+impl ModelEnvironment {
+    pub fn from_wsl_session(session: &Session, ctx: &AppContext) -> Option<Self> {
+        Some(Self::Wsl {
+            distro: local_wsl_distro(session, ctx)?.to_owned(),
+            user: session.user().to_owned(),
+        })
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Self::Windows => "Windows PowerShell".to_owned(),
+            Self::Wsl { distro, user } => format!("WSL · {distro} · {user}"),
+        }
+    }
+
+    fn name(&self) -> String {
+        match self {
+            Self::Windows => "windows".to_owned(),
+            Self::Wsl { distro, user } => {
+                let identity = format!("{distro}\0{user}");
+                format!("wsl-{:x}", Sha256::digest(identity.as_bytes()))
+            }
+        }
+    }
+
+    fn config_file(&self) -> PathBuf {
+        warp_core::paths::state_dir()
+            .join("local-agent")
+            .join(format!("{}.json", self.name()))
+    }
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct ModelConfig {
@@ -33,8 +72,8 @@ pub(crate) enum CredentialChange<'a> {
 }
 
 impl ModelConfig {
-    pub fn load() -> Result<Self, Problem> {
-        match fs::read(config_file()) {
+    pub fn load(environment: &ModelEnvironment) -> Result<Self, Problem> {
+        match fs::read(environment.config_file()) {
             Ok(data) => serde_json::from_slice::<Self>(&data)
                 .map_err(|_| Problem::SettingsUnavailable)?
                 .validated(),
@@ -64,9 +103,14 @@ impl ModelConfig {
         Ok(self)
     }
 
-    pub fn save(self, credential: CredentialChange<'_>, ctx: &AppContext) -> Result<(), Problem> {
+    pub fn save(
+        self,
+        environment: &ModelEnvironment,
+        credential: CredentialChange<'_>,
+        ctx: &AppContext,
+    ) -> Result<(), Problem> {
         let config = self.validated()?;
-        let file = config_file();
+        let file = environment.config_file();
         let directory = file.parent().ok_or(Problem::SettingsUnavailable)?;
         fs::create_dir_all(directory).map_err(|_| Problem::SettingsUnavailable)?;
         let mut temp =
@@ -74,7 +118,7 @@ impl ModelConfig {
         serde_json::to_writer(&mut temp, &config).map_err(|_| Problem::SettingsUnavailable)?;
         temp.flush().map_err(|_| Problem::SettingsUnavailable)?;
 
-        let key = config.storage_key();
+        let key = config.storage_key(environment);
         let storage = ctx.secure_storage();
         let previous = match credential {
             CredentialChange::Keep => None,
@@ -111,14 +155,18 @@ impl ModelConfig {
         Ok(())
     }
 
-    pub fn authorization(&self, ctx: &AppContext) -> Result<Option<HeaderValue>, Problem> {
-        read_credential(ctx.secure_storage(), &self.storage_key())?
+    pub fn authorization(
+        &self,
+        environment: &ModelEnvironment,
+        ctx: &AppContext,
+    ) -> Result<Option<HeaderValue>, Problem> {
+        read_credential(ctx.secure_storage(), &self.storage_key(environment))?
             .map(|value| authorization_header(&value))
             .transpose()
     }
 
-    pub fn has_credential(&self, ctx: &AppContext) -> Result<bool, Problem> {
-        Ok(read_credential(ctx.secure_storage(), &self.storage_key())?.is_some())
+    pub fn has_credential(&self, environment: &ModelEnvironment, ctx: &AppContext) -> Result<bool, Problem> {
+        Ok(read_credential(ctx.secure_storage(), &self.storage_key(environment))?.is_some())
     }
 
     pub(super) fn chat_completions_url(&self) -> Result<Url, Problem> {
@@ -130,18 +178,13 @@ impl ModelConfig {
         Ok(url)
     }
 
-    fn storage_key(&self) -> String {
+    fn storage_key(&self, environment: &ModelEnvironment) -> String {
         format!(
-            "local-agent-windows-{:x}",
+            "local-agent-{}-{:x}",
+            environment.name(),
             Sha256::digest(self.endpoint.as_bytes())
         )
     }
-}
-
-fn config_file() -> PathBuf {
-    warp_core::paths::state_dir()
-        .join("local-agent")
-        .join("windows.json")
 }
 
 fn read_credential(

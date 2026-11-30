@@ -54,7 +54,11 @@ impl BlocklistAIController {
         self.local_agent_sessions
             .entry(id)
             .or_insert_with(|| LocalAgentSession {
-                binding: ExecutionBinding::capture(self.active_session.as_ref(ctx), ctx),
+                binding: ExecutionBinding::capture(
+                    &self.terminal_model.lock(),
+                    self.active_session.as_ref(ctx),
+                    ctx,
+                ),
                 config: None,
                 pi: None,
                 turn: None,
@@ -91,7 +95,12 @@ impl BlocklistAIController {
         if session.turn.is_some() {
             return false;
         }
-        let config = session.config.clone().map_or_else(ModelConfig::load, Ok);
+        let environment = session.binding.as_ref().map(ExecutionBinding::environment);
+        let config = match (&session.config, &environment) {
+            (Some(config), _) => Ok(config.clone()),
+            (None, Ok(environment)) => ModelConfig::load(environment),
+            (None, Err(problem)) => Err((*problem).clone()),
+        };
         if let Ok(config) = &config {
             session.config = Some(config.clone());
         }
@@ -103,14 +112,14 @@ impl BlocklistAIController {
             .binding
             .as_ref()
             .ok()
-            .map(|binding| binding.cwd.to_string_lossy().into_owned());
+            .map(|binding| binding.cwd().into_owned());
         let mut pi = session.pi.take();
         let binding = session.binding.clone();
         let startup = if pi.is_none() {
             binding
                 .and_then(|binding| {
                     let config = config?;
-                    let authorization = config.authorization(ctx)?;
+                    let authorization = config.authorization(&binding.environment(), ctx)?;
                     Ok((binding, config, authorization))
                 })
                 .map(Some)

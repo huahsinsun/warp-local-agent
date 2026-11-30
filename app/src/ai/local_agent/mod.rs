@@ -1,65 +1,146 @@
 mod config;
 mod pi;
 mod proxy;
+mod wsl;
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 
-pub(crate) use config::{CredentialChange, ModelConfig};
+pub(crate) use config::{CredentialChange, ModelConfig, ModelEnvironment};
 pub(crate) use pi::{Pi, PiEvent};
+use serde::{Deserialize, Serialize};
 use warp_core::channel::ChannelState;
-use warpui::AppContext;
+use warpui::{AppContext, SingletonEntity as _};
+pub(crate) use wsl::WslPrompt;
+use wsl::WslBinding;
 
-use crate::terminal::ShellLaunchData;
+use crate::terminal::model::session::Session;
 use crate::terminal::model::session::active_session::ActiveSession;
+use crate::terminal::model::terminal_model::TerminalModel;
 use crate::terminal::shell::ShellType;
+use crate::terminal::warpify::settings::{WSL_IGNORE_REGEX, WSL_SUBSHELL_REGEX};
+use crate::terminal::wsl::WslInfo;
+use crate::terminal::ShellLaunchData;
 
 pub(crate) fn is_enabled() -> bool {
     ChannelState::is_accountless()
 }
 
-#[derive(Clone)]
-pub(crate) struct ExecutionBinding {
-    pub cwd: PathBuf,
-    path: String,
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) enum ExecutionBinding {
+    Windows { cwd: PathBuf, path: String },
+    Wsl(WslBinding),
 }
 
 impl ExecutionBinding {
-    pub fn capture(session: &ActiveSession, ctx: &AppContext) -> Result<Self, Problem> {
-        let shell_session = session.session(ctx).ok_or(Problem::UnsupportedSession)?;
-        if !shell_session.is_local()
-            || shell_session.is_ssh_wrapper_session()
-            || shell_session.is_wsl()
+    pub fn capture(
+        model: &TerminalModel,
+        session: &ActiveSession,
+        ctx: &AppContext,
+    ) -> Result<Self, Problem> {
+        let shell = session.session(ctx).ok_or(Problem::ShellNotReady)?;
+        if is_ssh_session(&shell) {
+            return Err(Problem::SshSession);
+        }
+        let (metadata, wsl_prompt) = model.idle_local_agent_prompt(shell.id())
+            .ok_or(Problem::ShellNotReady)?;
+        if let Some(distro) = local_wsl_distro(&shell, ctx) {
+            let prompt = wsl_prompt.filter(|prompt| prompt.distro == distro && prompt.user == shell.user())
+                .ok_or_else(|| Problem::WslPromptUnavailable(distro.to_owned()))?;
+            let path = shell.shell().shell_path().as_ref()
+                .filter(|path| wsl::absolute_path(path))
+                .ok_or_else(|| Problem::WslPromptUnavailable(distro.to_owned()))?;
+            return Ok(Self::Wsl(WslBinding { prompt: prompt.clone(), shell: path.clone() }));
+        }
+        if !shell.is_local()
+            || shell.is_wsl()
+            || shell.subshell_info().is_some()
             || !matches!(
-                shell_session.launch_data(),
+                shell.launch_data(),
                 Some(ShellLaunchData::Executable {
                     shell_type: ShellType::PowerShell,
                     ..
                 })
             )
-            || shell_session.shell().shell_type() != ShellType::PowerShell
+            || shell.shell().shell_type() != ShellType::PowerShell
         {
             return Err(Problem::UnsupportedSession);
         }
 
-        let cwd = session
+        let cwd = metadata
             .current_working_directory()
             .map(PathBuf::from)
             .filter(|cwd| cwd.is_absolute())
             .ok_or(Problem::WorkingDirectoryUnavailable)?;
-        let path = shell_session
+        let path = shell
             .path()
             .as_ref()
             .filter(|path| !path.is_empty())
             .ok_or(Problem::UnsupportedSession)?
             .clone();
-        Ok(Self { cwd, path })
+        Ok(Self::Windows { cwd, path })
+    }
+
+    pub fn cwd(&self) -> Cow<'_, str> {
+        match self {
+            Self::Windows { cwd, .. } => cwd.to_string_lossy(),
+            Self::Wsl(binding) => Cow::Borrowed(&binding.prompt.cwd),
+        }
+    }
+
+    pub fn environment(&self) -> ModelEnvironment {
+        match self {
+            Self::Windows { .. } => ModelEnvironment::Windows,
+            Self::Wsl(binding) => ModelEnvironment::Wsl {
+                distro: binding.prompt.distro.clone(),
+                user: binding.prompt.user.clone(),
+            },
+        }
     }
 }
 
-#[derive(Clone, Copy, Debug, thiserror::Error)]
+fn is_ssh_session(session: &Session) -> bool {
+    session.is_ssh_wrapper_session()
+        || session.subshell_info().as_ref().is_some_and(|info| info.ssh_connection_info.is_some())
+}
+
+fn local_wsl_distro<'a>(session: &'a Session, ctx: &AppContext) -> Option<&'a str> {
+    if is_ssh_session(session)
+        || !matches!(session.shell().shell_type(), ShellType::Bash | ShellType::Zsh | ShellType::Fish)
+    {
+        return None;
+    }
+    let distro = session.wsl_distro_name()?;
+    let from_wsl = match session.subshell_info() {
+        None => matches!(session.launch_data(), Some(ShellLaunchData::WSL { distro: launched }) if launched == distro),
+        Some(info) => {
+            let command = info.spawning_command.trim();
+            WSL_SUBSHELL_REGEX.is_match(command) && !WSL_IGNORE_REGEX.is_match(command)
+        }
+    };
+    let registered = ctx.has_singleton_model::<WslInfo>()
+        && WslInfo::as_ref(ctx).distributions().any(|distribution| distribution.name == distro);
+    (from_wsl && registered).then_some(distro)
+}
+
+#[derive(Clone, Debug, thiserror::Error)]
 pub(crate) enum Problem {
-    #[error("Open Local Agent from a bootstrapped Windows PowerShell terminal.")]
+    #[error("Open Local Agent from a local Windows PowerShell or WSL terminal.")]
     UnsupportedSession,
+    #[error("Open a new Local Agent conversation from a ready, idle PowerShell or WSL prompt.")]
+    ShellNotReady,
+    #[error("This is an SSH session. Open Local Agent from a local Windows or WSL terminal.")]
+    SshSession,
+    #[error("Warp could not identify the current Linux user and working directory in WSL ({0}). Open Local Agent from a ready local prompt.")]
+    WslPromptUnavailable(String),
+    #[error("The original working directory in WSL ({0}) is unavailable.")]
+    WslWorkingDirectoryUnavailable(String),
+    #[error("Warp could not start a local process as the original user in WSL ({0}). Check that the distribution and its systemd user manager are available.")]
+    WslUnavailable(String),
+    #[error("Install Linux Pi on this terminal's PATH in WSL ({0}), then send the prompt again to recheck.")]
+    WslPiMissing(String),
+    #[error("Update Linux Pi in WSL ({0}) to a version with the required RPC support, then send the prompt again to recheck.")]
+    WslPiIncompatible(String),
     #[error("The original PowerShell working directory is unavailable.")]
     WorkingDirectoryUnavailable,
     #[error("Warp could not open this conversation's Pi session.")]
@@ -76,7 +157,7 @@ pub(crate) enum Problem {
         "Pi stopped before completing the turn. Check any files the turn may have changed before retrying."
     )]
     PiInterrupted,
-    #[error("Warp could not confirm that all of this turn's PowerShell processes stopped.")]
+    #[error("Warp could not confirm that all of this turn's processes stopped.")]
     StopUnconfirmed,
     #[error("Enter an HTTP or HTTPS model endpoint without credentials, a query, or a fragment.")]
     InvalidEndpoint,
