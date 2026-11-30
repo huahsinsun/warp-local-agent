@@ -23237,7 +23237,9 @@ impl Workspace {
 
     fn add_toggle_setting_context_flags(&self, app: &AppContext, context: &mut Context) {
         #[cfg(windows)]
-        if crate::ai::local_agent::is_enabled() && crate::ai::local_agent::updates::automatic_enabled() {
+        if crate::ai::local_agent::is_enabled()
+            && crate::ai::local_agent::updates::automatic_enabled()
+        {
             context.set.insert(flags::AUTOMATIC_PI_UPDATES);
         }
         let privacy_settings = PrivacySettings::as_ref(app);

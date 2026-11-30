@@ -1,10 +1,9 @@
-use std::env;
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
-use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
+use std::{env, io};
 
 use async_process::{Child, ChildStdin, ChildStdout};
 use command::r#async::{Command, JobGuard};
@@ -17,9 +16,8 @@ use uuid::Uuid;
 use version_compare::Cmp;
 
 use super::proxy::ModelProxy;
-use super::updates;
 use super::wsl::GuestProcessScope;
-use super::{ExecutionBinding, ModelConfig, Problem};
+use super::{ExecutionBinding, ModelConfig, Problem, updates};
 
 const PROVIDER: &str = "warp-local";
 const RPC_TIMEOUT: Duration = Duration::from_secs(12);
@@ -164,7 +162,8 @@ impl Pi {
             ExecutionBinding::Windows { cwd, path } => {
                 let (command, profile, lock) =
                     WindowsPi::prepare(cwd, path, &session, resume, &config.model, &models)
-                        .await.map_err(|problem| updates::launch_error(&binding, problem))?;
+                        .await
+                        .map_err(|problem| updates::launch_error(&binding, problem))?;
                 (command, Some(profile), Some(lock), None)
             }
             ExecutionBinding::Wsl(binding) => {
@@ -215,11 +214,16 @@ impl Pi {
                     _ => pi.incompatible(),
                 })?;
             if updates::needs_recovery_check(&binding) {
-                let entries = pi.call("get_entries", json!({})).await.map_err(|_| pi.incompatible())?;
+                let entries = pi
+                    .call("get_entries", json!({}))
+                    .await
+                    .map_err(|_| pi.incompatible())?;
                 if !entries["entries"].is_array() {
                     return Err(pi.incompatible());
                 }
-                pi.call("abort", json!({})).await.map_err(|_| pi.incompatible())?;
+                pi.call("abort", json!({}))
+                    .await
+                    .map_err(|_| pi.incompatible())?;
             }
             Ok(())
         })
@@ -227,11 +231,13 @@ impl Pi {
         .unwrap_or_else(|_| Err(pi.incompatible()));
         if let Err(problem) = result {
             let confirmed = pi.terminate().await;
-            return Err(if confirmed || matches!(problem, Problem::WslUnavailable(_)) {
-                updates::launch_error(&binding, problem)
-            } else {
-                Problem::StopUnconfirmed
-            });
+            return Err(
+                if confirmed || matches!(problem, Problem::WslUnavailable(_)) {
+                    updates::launch_error(&binding, problem)
+                } else {
+                    Problem::StopUnconfirmed
+                },
+            );
         }
         Ok(pi)
     }
@@ -246,7 +252,11 @@ impl Pi {
             .map_or(Problem::PiIncompatible, GuestProcessScope::incompatible)
     }
 
-    async fn initialize(&mut self, model: &str, expected_session_id: Option<&str>) -> Result<(), Problem> {
+    async fn initialize(
+        &mut self,
+        model: &str,
+        expected_session_id: Option<&str>,
+    ) -> Result<(), Problem> {
         let state = self.call("get_state", json!({})).await?;
         let model_state = &state["model"];
         if model_state["provider"] != PROVIDER
@@ -497,20 +507,33 @@ impl WindowsPi {
             }
             Ok(_) | Err(_) => return Err(Problem::SessionUnavailable),
         }
-        let profile = tempfile::tempdir_in(&profiles_dir).map_err(|_| Problem::SettingsUnavailable)?;
+        let profile =
+            tempfile::tempdir_in(&profiles_dir).map_err(|_| Problem::SettingsUnavailable)?;
         launch.verify_version(path, profile.path()).await?;
         std::fs::write(profile.path().join("models.json"), models.to_string())
             .map_err(|_| Problem::SettingsUnavailable)?;
 
         let mut command = launch.command(path, profile.path(), cwd, true);
-        command.args([
-            "--mode", "rpc", "--no-approve", "--no-extensions", "--no-mcp", "--no-skills",
-            "--no-prompt-templates", "--provider", PROVIDER, "--model", model,
-            "--tools", "read,powershell,edit,write", "--session-dir",
-        ])
-        .arg(&session_dir)
-        .arg("--session")
-        .arg(session_file);
+        command
+            .args([
+                "--mode",
+                "rpc",
+                "--no-approve",
+                "--no-extensions",
+                "--no-mcp",
+                "--no-skills",
+                "--no-prompt-templates",
+                "--provider",
+                PROVIDER,
+                "--model",
+                model,
+                "--tools",
+                "read,powershell,edit,write",
+                "--session-dir",
+            ])
+            .arg(&session_dir)
+            .arg("--session")
+            .arg(session_file);
         Ok((command, profile, lock))
     }
 
@@ -560,7 +583,11 @@ impl WindowsPi {
     }
 
     pub(super) fn update_install(&self) -> Option<(&Path, &Path, &Path)> {
-        Some((&self.executable, self.entrypoint.as_deref()?, self.npm_prefix.as_deref()?))
+        Some((
+            &self.executable,
+            self.entrypoint.as_deref()?,
+            self.npm_prefix.as_deref()?,
+        ))
     }
 
     async fn verify_version(&self, path: &str, profile: &Path) -> Result<(), Problem> {

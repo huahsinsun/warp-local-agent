@@ -40,7 +40,10 @@ fn interrupted_update_can_be_retried_with_the_previous_version() {
     let directory = tempdir().unwrap();
     let store = Store::new(directory.path(), "wsl-ubuntu");
     let mut state = State {
-        recovery: Some(Recovery { root: "/install".to_owned(), version: "1.6.0".to_owned() }),
+        recovery: Some(Recovery {
+            root: "/install".to_owned(),
+            version: "1.6.0".to_owned(),
+        }),
         ..State::default()
     };
     state.begin(100);
@@ -55,7 +58,10 @@ fn interrupted_update_can_be_retried_with_the_previous_version() {
 #[test]
 fn a_missing_package_after_interruption_keeps_recovery_information() {
     let mut state = State {
-        recovery: Some(Recovery { root: "C:/npm".to_owned(), version: "1.7.0".to_owned() }),
+        recovery: Some(Recovery {
+            root: "C:/npm".to_owned(),
+            version: "1.7.0".to_owned(),
+        }),
         ..State::default()
     };
     state.begin(100);
@@ -69,7 +75,13 @@ fn a_missing_package_after_interruption_keeps_recovery_information() {
 fn failures_back_off_until_a_manual_retry_or_the_next_check() {
     let mut state = State::default();
     state.finish(100, Attempt::Interrupted);
-    state.finish(1_000, Attempt::Failed { reason: Failure::Release, version: Some("1.6.0".to_owned()) });
+    state.finish(
+        1_000,
+        Attempt::Failed {
+            reason: Failure::Release,
+            version: Some("1.6.0".to_owned()),
+        },
+    );
 
     assert!(!state.should_check(2_799, true, false));
     assert!(state.should_check(2_800, true, false));

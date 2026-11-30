@@ -21,7 +21,10 @@ pub(super) enum Attempt {
     Unsupported,
     Current(String),
     Updated(String),
-    Failed { reason: Failure, version: Option<String> },
+    Failed {
+        reason: Failure,
+        version: Option<String>,
+    },
     Interrupted,
     Incompatible,
 }
@@ -51,7 +54,8 @@ pub(super) struct State {
 
 impl State {
     pub fn should_check(&self, now: u64, enabled: bool, manual: bool) -> bool {
-        manual || (enabled && (now >= self.check_after || self.check_after > now.saturating_add(DAY)))
+        manual
+            || (enabled && (now >= self.check_after || self.check_after > now.saturating_add(DAY)))
     }
 
     pub fn begin(&mut self, now: u64) {
@@ -74,8 +78,12 @@ impl State {
         };
         self.check_after = now.saturating_add(delay);
         self.status = match (result, &self.status) {
-            (Attempt::Busy | Attempt::Unavailable, status) if status.requires_recheck() => status.clone(),
-            (Attempt::Unsupported, status) if status.requires_recheck() && self.recovery.is_some() => {
+            (Attempt::Busy | Attempt::Unavailable, status) if status.requires_recheck() => {
+                status.clone()
+            }
+            (Attempt::Unsupported, status)
+                if status.requires_recheck() && self.recovery.is_some() =>
+            {
                 Status::Finished(Attempt::Incompatible)
             }
             (result, _) => Status::Finished(result),
@@ -85,7 +93,10 @@ impl State {
 
 impl Status {
     pub fn requires_recheck(&self) -> bool {
-        matches!(self, Self::Checking | Self::Finished(Attempt::Interrupted | Attempt::Incompatible))
+        matches!(
+            self,
+            Self::Checking | Self::Finished(Attempt::Interrupted | Attempt::Incompatible)
+        )
     }
 }
 

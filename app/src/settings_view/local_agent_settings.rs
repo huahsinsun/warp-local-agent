@@ -8,8 +8,7 @@ use warpui::{
 };
 
 use super::{WarpAgentPageAction, WarpAgentPageView};
-use crate::ai::local_agent::updates;
-use crate::ai::local_agent::{CredentialChange, ModelConfig, ModelEnvironment};
+use crate::ai::local_agent::{CredentialChange, ModelConfig, ModelEnvironment, updates};
 use crate::appearance::{Appearance, AppearanceEvent};
 use crate::editor::{EditorView, SingleLineEditorOptions, TextOptions};
 use crate::settings_view::editor_text_colors;
@@ -30,9 +29,14 @@ impl SettingsWidget for PiAutomaticUpdatesWidget {
     }
 
     fn render(&self, _: &Self::View, appearance: &Appearance, _: &AppContext) -> Box<dyn Element> {
-        let toggle = appearance.ui_builder().switch(self.switch.clone())
-            .check(updates::automatic_enabled()).build()
-            .on_click(|ctx, _, _| ctx.dispatch_typed_action(WarpAgentPageAction::ToggleAutomaticPiUpdates))
+        let toggle = appearance
+            .ui_builder()
+            .switch(self.switch.clone())
+            .check(updates::automatic_enabled())
+            .build()
+            .on_click(|ctx, _, _| {
+                ctx.dispatch_typed_action(WarpAgentPageAction::ToggleAutomaticPiUpdates)
+            })
             .finish();
         render_body_item::<WarpAgentPageAction>(
             "Automatically update Pi".into(), None, LocalOnlyIconState::Hidden,
@@ -48,7 +52,10 @@ pub(super) struct PiUpdateWidget {
 }
 
 impl PiUpdateWidget {
-    pub(super) fn new(environment: ModelEnvironment, ctx: &mut ViewContext<WarpAgentPageView>) -> Self {
+    pub(super) fn new(
+        environment: ModelEnvironment,
+        ctx: &mut ViewContext<WarpAgentPageView>,
+    ) -> Self {
         Self {
             is_wsl: matches!(environment, ModelEnvironment::Wsl { .. }),
             row: ctx.add_typed_action_view(|ctx| PiUpdateRow::new(environment, ctx)),
@@ -86,11 +93,20 @@ enum PiUpdateAction {
 
 impl PiUpdateRow {
     fn new(environment: ModelEnvironment, ctx: &mut ViewContext<Self>) -> Self {
-        ctx.spawn_stream_local(updates::changes(), |row, (), ctx| {
-            row.status = None;
-            ctx.notify();
-        }, |_, _| {});
-        Self { environment, retry: MouseStateHandle::default(), checking: false, status: None }
+        ctx.spawn_stream_local(
+            updates::changes(),
+            |row, (), ctx| {
+                row.status = None;
+                ctx.notify();
+            },
+            |_, _| {},
+        );
+        Self {
+            environment,
+            retry: MouseStateHandle::default(),
+            checking: false,
+            status: None,
+        }
     }
 }
 
@@ -106,11 +122,14 @@ impl TypedActionView for PiUpdateRow {
             PiUpdateAction::Check if !self.checking => {
                 self.checking = true;
                 self.status = None;
-                ctx.spawn(updates::retry(self.environment.clone()), |row, status, ctx| {
-                    row.checking = false;
-                    row.status = Some(status);
-                    ctx.notify();
-                });
+                ctx.spawn(
+                    updates::retry(self.environment.clone()),
+                    |row, status, ctx| {
+                        row.checking = false;
+                        row.status = Some(status);
+                        ctx.notify();
+                    },
+                );
                 ctx.notify();
             }
             PiUpdateAction::Check => (),
@@ -125,18 +144,34 @@ impl View for PiUpdateRow {
 
     fn render(&self, ctx: &AppContext) -> Box<dyn Element> {
         let appearance = Appearance::as_ref(ctx);
-        let button = appearance.ui_builder().button(ButtonVariant::Secondary, self.retry.clone())
+        let button = appearance
+            .ui_builder()
+            .button(ButtonVariant::Secondary, self.retry.clone())
             .with_text_label("Check for Pi updates".to_owned());
-        let button = if self.checking { button.disabled() } else { button };
-        let button = button.build().on_click(|ctx, _, _| ctx.dispatch_typed_action(PiUpdateAction::Check)).finish();
+        let button = if self.checking {
+            button.disabled()
+        } else {
+            button
+        };
+        let button = button
+            .build()
+            .on_click(|ctx, _, _| ctx.dispatch_typed_action(PiUpdateAction::Check))
+            .finish();
         let status = if self.checking {
             "Checking and verifying Pi…".to_owned()
         } else {
-            self.status.clone().unwrap_or_else(|| updates::status(&self.environment))
+            self.status
+                .clone()
+                .unwrap_or_else(|| updates::status(&self.environment))
         };
         render_body_item::<PiUpdateAction>(
-            format!("Pi updates for {}", self.environment.label()), None, LocalOnlyIconState::Hidden,
-            ToggleState::Enabled, appearance, button, Some(status),
+            format!("Pi updates for {}", self.environment.label()),
+            None,
+            LocalOnlyIconState::Hidden,
+            ToggleState::Enabled,
+            appearance,
+            button,
+            Some(status),
         )
     }
 }

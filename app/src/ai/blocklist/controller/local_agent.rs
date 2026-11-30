@@ -1,6 +1,7 @@
 mod tool;
 
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::time::{Duration, SystemTime};
 
 use chrono::Local;
@@ -377,7 +378,10 @@ impl BlocklistAIController {
         else {
             return;
         };
-        let checkpoint = matches!(&event, PiEvent::ToolStarted { .. } | PiEvent::ToolFinished { .. });
+        let checkpoint = matches!(
+            &event,
+            PiEvent::ToolStarted { .. } | PiEvent::ToolFinished { .. }
+        );
         let action = match event {
             PiEvent::Text { block, delta } => turn.text_delta(block, delta),
             PiEvent::AssistantMessageStarted => {
@@ -475,7 +479,9 @@ impl BlocklistAIController {
         }
         let outcome = match &result {
             TurnResult::Completed(_) => LocalAgentTurnOutcome::Completed,
-            TurnResult::Failed { problem, .. } => LocalAgentTurnOutcome::Failed(problem.to_string()),
+            TurnResult::Failed { problem, .. } => {
+                LocalAgentTurnOutcome::Failed(problem.to_string())
+            }
             TurnResult::Stopped => LocalAgentTurnOutcome::Stopped,
         };
         Self::set_local_agent_turn_outcome(id, turn.harness.request_id, outcome, ctx);
@@ -563,13 +569,17 @@ impl BlocklistAIController {
         ctx: &mut ModelContext<Self>,
     ) -> Result<Option<oneshot::Receiver<bool>>, Problem> {
         BlocklistAIHistoryModel::handle(ctx).update(ctx, |history, ctx| {
-            let conversation = history.conversation_mut(&id).ok_or(Problem::HistoryUnavailable)?;
+            let conversation = history
+                .conversation_mut(&id)
+                .ok_or(Problem::HistoryUnavailable)?;
             let record = conversation.local_agent_history_mut();
             if record.binding.is_none() {
                 return Err(Problem::OriginalEnvironmentUnavailable);
             }
             match record.pi_session_id.as_deref() {
-                Some(expected) if expected != session_id => return Err(Problem::SessionUnavailable),
+                Some(expected) if expected != session_id => {
+                    return Err(Problem::SessionUnavailable);
+                }
                 Some(_) => {}
                 None => record.pi_session_id = Some(session_id.to_owned()),
             }

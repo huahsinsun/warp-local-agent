@@ -20,22 +20,36 @@ static GUEST_SCRIPT: LazyLock<String> =
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) async fn running_distro(distro: &str) -> bool {
-    let Some(wsl) = wsl_path().filter(|path| path.is_absolute()) else { return false };
+    let Some(wsl) = wsl_path().filter(|path| path.is_absolute()) else {
+        return false;
+    };
     let mut command = Command::new(wsl);
-    let result = time::timeout(STOP_TIMEOUT, command.args(["--list", "--running", "--quiet"])
-        .kill_on_drop(true).output()).await;
+    let result = time::timeout(
+        STOP_TIMEOUT,
+        command
+            .args(["--list", "--running", "--quiet"])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await;
     let Ok(Ok(output)) = result else { return false };
     if !output.status.success() {
         return false;
     }
     let stdout = if output.stdout.contains(&0) {
-        let units: Vec<_> = output.stdout.chunks_exact(2)
-            .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]])).collect();
+        let units: Vec<_> = output
+            .stdout
+            .chunks_exact(2)
+            .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
+            .collect();
         String::from_utf16_lossy(&units)
     } else {
         String::from_utf8_lossy(&output.stdout).into_owned()
     };
-    stdout.trim_start_matches('\u{feff}').lines().any(|line| line.trim() == distro)
+    stdout
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .any(|line| line.trim() == distro)
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -107,11 +121,18 @@ pub(super) struct GuestProcessScope {
 }
 
 impl GuestProcessScope {
-    pub fn maintenance(distro: &str, user: &str, uid: u32, path: &str, lines: &str) -> Result<(Command, Self), Problem> {
+    pub fn maintenance(
+        distro: &str,
+        user: &str,
+        uid: u32,
+        path: &str,
+        lines: &str,
+    ) -> Result<(Command, Self), Problem> {
         if !identity_name(distro) || !identity_name(user) {
             return Err(Problem::WslUnavailable(distro.to_owned()));
         }
-        let wsl = wsl_path().filter(|path| path.is_absolute())
+        let wsl = wsl_path()
+            .filter(|path| path.is_absolute())
             .ok_or_else(|| Problem::WslUnavailable(distro.to_owned()))?;
         let scope = Self {
             wsl,
@@ -128,9 +149,17 @@ impl GuestProcessScope {
             command.env("SystemRoot", root);
         }
         command.args([
-            "/usr/bin/systemd-run", "--user", "--scope", "--quiet", "--collect",
-            "--expand-environment=no", "--property=RuntimeMaxSec=220s",
-            "--property=TimeoutStopSec=2s", "--unit", &scope.unit, "--",
+            "/usr/bin/systemd-run",
+            "--user",
+            "--scope",
+            "--quiet",
+            "--collect",
+            "--expand-environment=no",
+            "--property=RuntimeMaxSec=220s",
+            "--property=TimeoutStopSec=2s",
+            "--unit",
+            &scope.unit,
+            "--",
         ]);
         scope.guest_script(&mut command, "update");
         command.args([path, lines]);
@@ -233,7 +262,9 @@ impl GuestProcessScope {
             }
             "warp-local-agent:missing" => Problem::WslPiMissing(self.distro.clone()),
             "warp-local-agent:incompatible" => self.incompatible(),
-            "warp-local-agent:updating" => Problem::PiUpdateInProgress(format!("WSL ({})", self.distro)),
+            "warp-local-agent:updating" => {
+                Problem::PiUpdateInProgress(format!("WSL ({})", self.distro))
+            }
             "warp-local-agent:profile" => Problem::SettingsUnavailable,
             "warp-local-agent:session" => Problem::SessionUnavailable,
             "warp-local-agent:busy" => Problem::SessionBusy,

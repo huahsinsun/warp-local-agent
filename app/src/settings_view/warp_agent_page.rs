@@ -144,12 +144,17 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
 ) {
     #[cfg(windows)]
     ToggleSettingActionPair::add_toggle_setting_action_pairs_as_bindings(
-        vec![ToggleSettingActionPair::new(
-            "automatic Pi updates",
-            builder(SettingsAction::WarpAgent(WarpAgentPageAction::ToggleAutomaticPiUpdates)),
-            context,
-            flags::AUTOMATIC_PI_UPDATES,
-        ).with_enabled(crate::ai::local_agent::is_enabled)],
+        vec![
+            ToggleSettingActionPair::new(
+                "automatic Pi updates",
+                builder(SettingsAction::WarpAgent(
+                    WarpAgentPageAction::ToggleAutomaticPiUpdates,
+                )),
+                context,
+                flags::AUTOMATIC_PI_UPDATES,
+            )
+            .with_enabled(crate::ai::local_agent::is_enabled),
+        ],
         app,
     );
     ToggleSettingActionPair::add_toggle_setting_action_pairs_as_bindings(
@@ -2316,7 +2321,9 @@ impl WarpAgentPageView {
                     )) as Box<dyn SettingsWidget<View = Self>>
                 })
                 .collect();
-            widgets.push(Box::new(local_agent_settings::PiAutomaticUpdatesWidget::default()));
+            widgets.push(Box::new(
+                local_agent_settings::PiAutomaticUpdatesWidget::default(),
+            ));
             let mut environments = updates::environments();
             for environment in std::iter::once(ModelEnvironment::Windows).chain(wsl) {
                 if !environments.contains(&environment) {
@@ -2324,7 +2331,10 @@ impl WarpAgentPageView {
                 }
             }
             for environment in environments {
-                widgets.push(Box::new(local_agent_settings::PiUpdateWidget::new(environment, ctx)));
+                widgets.push(Box::new(local_agent_settings::PiUpdateWidget::new(
+                    environment,
+                    ctx,
+                )));
             }
             return PageType::new_uncategorized(widgets, Some(PageTitle::new("Local Agent")));
         }
@@ -2653,7 +2663,9 @@ impl TypedActionView for WarpAgentPageView {
                     let window = ctx.window_id();
                     crate::ToastStack::handle(ctx).update(ctx, |stack, ctx| {
                         stack.add_ephemeral_toast(
-                            crate::view_components::DismissibleToast::error("Could not save the Pi update preference.".to_owned()),
+                            crate::view_components::DismissibleToast::error(
+                                "Could not save the Pi update preference.".to_owned(),
+                            ),
                             window,
                             ctx,
                         );
