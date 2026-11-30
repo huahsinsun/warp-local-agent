@@ -100,7 +100,9 @@ pub(super) fn restore_exchange_outcomes(
         })
         .collect();
     for exchange in exchanges {
-        exchange.working_directory.clone_from(&history.working_directory);
+        exchange
+            .working_directory
+            .clone_from(&history.working_directory);
         let Some(outcome) = exchange
             .added_message_ids
             .iter()

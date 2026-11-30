@@ -595,7 +595,11 @@ impl AIConversation {
                     }
                     let mut exchanges = task.into_exchanges();
                     if let Some(local_agent) = local_agent {
-                        local_history::restore_exchange_outcomes(&task, &mut exchanges, local_agent);
+                        local_history::restore_exchange_outcomes(
+                            &task,
+                            &mut exchanges,
+                            local_agent,
+                        );
                     }
                     (id, (task, exchanges))
                 })
@@ -4295,7 +4299,11 @@ impl AIConversation {
         self.local_agent
             .as_ref()
             .and_then(|local_agent| local_agent.working_directory.clone())
-            .or_else(|| self.task_store.root_task().and_then(Task::initial_working_directory))
+            .or_else(|| {
+                self.task_store
+                    .root_task()
+                    .and_then(Task::initial_working_directory)
+            })
     }
 
     /// Returns the current working directory from the most recent exchange that has one.

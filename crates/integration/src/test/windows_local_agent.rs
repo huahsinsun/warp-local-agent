@@ -1,16 +1,13 @@
 mod history;
 mod stream_fixture;
 
-pub use history::{
-    test_windows_local_agent_history, test_windows_local_agent_history_checkpoint,
-};
-
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+pub use history::{test_windows_local_agent_history, test_windows_local_agent_history_checkpoint};
 use serde_json::{Value, json};
 pub use stream_fixture::test_windows_local_agent_stream_interruption;
 use sysinfo::{Pid, ProcessesToUpdate, System};
