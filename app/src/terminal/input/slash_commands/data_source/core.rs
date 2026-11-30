@@ -359,6 +359,10 @@ pub trait SlashCommandDataSource {
         if AISettings::as_ref(ctx).is_any_ai_enabled(ctx) {
             availability |= Availability::AI_ENABLED;
         }
+        #[cfg(windows)]
+        if crate::ai::local_agent::is_enabled() {
+            availability |= Availability::LOCAL_CONVERSATION_HISTORY;
+        }
 
         availability
     }

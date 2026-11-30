@@ -140,6 +140,7 @@ impl GuestProcessScope {
     pub fn launch(
         binding: &WslBinding,
         session: &str,
+        resume: bool,
         model: &str,
     ) -> Result<(Command, Self), Problem> {
         let prompt = &binding.prompt;
@@ -170,12 +171,13 @@ impl GuestProcessScope {
         ]);
         scope.guest_script(&mut command, "start");
         command.args([
-            &prompt.cwd,
-            &prompt.path,
+            prompt.cwd.as_str(),
+            prompt.path.as_str(),
             prompt.virtual_env.as_deref().unwrap_or_default(),
-            &binding.shell,
+            binding.shell.as_str(),
             &session.to_string(),
             model,
+            if resume { "resume" } else { "new" },
         ]);
         Ok((command, scope))
     }
@@ -234,6 +236,7 @@ impl GuestProcessScope {
             "warp-local-agent:updating" => Problem::PiUpdateInProgress(format!("WSL ({})", self.distro)),
             "warp-local-agent:profile" => Problem::SettingsUnavailable,
             "warp-local-agent:session" => Problem::SessionUnavailable,
+            "warp-local-agent:busy" => Problem::SessionBusy,
             _ => self.unavailable(),
         }
     }

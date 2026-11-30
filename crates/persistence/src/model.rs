@@ -1231,6 +1231,27 @@ pub struct AgentConversationData {
     /// token-sharing failure. Sent as `skip_chatgpt_subscription` on every request.
     #[serde(default, skip_serializing_if = "is_false")]
     pub use_warp_credits_instead_of_chatgpt: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_agent: Option<LocalAgentConversationData>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+pub struct LocalAgentConversationData {
+    /// The execution environment as captured at conversation creation.
+    pub binding: Option<String>,
+    pub working_directory: Option<String>,
+    pub pi_session_id: Option<String>,
+    #[serde(default)]
+    pub turns: HashMap<String, LocalAgentTurnOutcome>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalAgentTurnOutcome {
+    Running,
+    Completed,
+    Stopped,
+    Failed(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

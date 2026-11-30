@@ -759,13 +759,19 @@ fn handle_model_event(event: ModelEvent, connection: &mut SqliteConnection) -> a
             conversation_id,
             updated_tasks,
             conversation_data,
-        } => upsert_agent_conversation(
-            connection,
-            &conversation_id,
-            &updated_tasks,
-            conversation_data,
-        )
-        .map_err(anyhow::Error::from),
+            committed,
+        } => {
+            let result = upsert_agent_conversation(
+                connection,
+                &conversation_id,
+                &updated_tasks,
+                conversation_data,
+            );
+            if let Some(committed) = committed {
+                let _ = committed.send(result.is_ok());
+            }
+            result.map_err(anyhow::Error::from)
+        }
         ModelEvent::BackfillConversationSummaries { backfills } => {
             backfill_conversation_summaries(connection, backfills)
                 .map_err(anyhow::Error::from)

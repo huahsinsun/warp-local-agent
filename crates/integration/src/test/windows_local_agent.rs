@@ -1,4 +1,9 @@
+mod history;
 mod stream_fixture;
+
+pub use history::{
+    test_windows_local_agent_history, test_windows_local_agent_history_checkpoint,
+};
 
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;

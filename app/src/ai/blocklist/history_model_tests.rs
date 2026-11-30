@@ -333,6 +333,7 @@ fn persisted_agent_conversation_from_update_event(event: ModelEvent) -> AgentCon
         conversation_id,
         updated_tasks,
         conversation_data,
+        ..
     } = event
     else {
         panic!("expected UpdateMultiAgentConversation event");
@@ -806,6 +807,7 @@ fn test_initialize_historical_conversations_resolves_parent_agent_id_children_vi
                     last_event_sequence: None,
                     pinned: false,
                     use_warp_credits_instead_of_chatgpt: false,
+                    local_agent: None,
                 },
                 now,
                 None,
@@ -829,6 +831,7 @@ fn test_initialize_historical_conversations_resolves_parent_agent_id_children_vi
                     last_event_sequence: None,
                     pinned: false,
                     use_warp_credits_instead_of_chatgpt: false,
+                    local_agent: None,
                 },
                 now - chrono::Duration::seconds(1),
                 Some("Parent query"),
@@ -880,6 +883,7 @@ fn test_initialize_historical_conversations_uses_root_task_description_title() {
                     last_event_sequence: None,
                     pinned: false,
                     use_warp_credits_instead_of_chatgpt: false,
+                    local_agent: None,
                 })
                 .expect("conversation data should serialize"),
                 last_modified_at: now,
@@ -1047,6 +1051,7 @@ fn test_initialize_historical_conversations_eagerly_hydrates_orchestration_child
                     last_event_sequence: None,
                     pinned: false,
                     use_warp_credits_instead_of_chatgpt: false,
+                    local_agent: None,
                 },
                 now,
                 // Child needs at least one root task so `AIConversation::new_restored` succeeds.
@@ -1071,6 +1076,7 @@ fn test_initialize_historical_conversations_eagerly_hydrates_orchestration_child
                     last_event_sequence: None,
                     pinned: false,
                     use_warp_credits_instead_of_chatgpt: false,
+                    local_agent: None,
                 },
                 now - chrono::Duration::seconds(1),
                 Some("Parent query"),
@@ -2829,6 +2835,7 @@ fn test_optimistic_root_restore_round_trip_yields_in_progress_optimistic_root() 
             conversation_id: child_id_str,
             updated_tasks,
             conversation_data,
+            ..
         } = first_event
         else {
             panic!("expected UpdateMultiAgentConversation event");
@@ -3579,6 +3586,7 @@ fn test_find_by_token_after_insert_forked_conversation_from_tasks() {
             last_event_sequence: None,
             pinned: false,
             use_warp_credits_instead_of_chatgpt: false,
+            local_agent: None,
         };
         let tasks = vec![warp_multi_agent_api::Task {
             id: "root-task".to_string(),
@@ -3797,6 +3805,7 @@ fn test_fork_then_bind_handoff_token_resolves_to_forked_conversation() {
                 last_event_sequence: None,
                 pinned: false,
                 use_warp_credits_instead_of_chatgpt: false,
+                local_agent: None,
             }),
         )
         .expect("restored source conversation should build");
@@ -3886,6 +3895,7 @@ fn test_fork_then_bind_handoff_token_persists_to_restored_conversation() {
                 last_event_sequence: None,
                 pinned: false,
                 use_warp_credits_instead_of_chatgpt: false,
+                local_agent: None,
             }),
         )
         .expect("restored source conversation should build");
@@ -4000,6 +4010,7 @@ fn test_fork_then_bind_handoff_token_updates_cached_metadata_and_emits_refresh_e
                 last_event_sequence: None,
                 pinned: false,
                 use_warp_credits_instead_of_chatgpt: false,
+                local_agent: None,
             }),
         )
         .expect("restored source conversation should build");
@@ -4130,6 +4141,7 @@ fn test_fork_conversation_preserves_task_ids_when_requested() {
                 last_event_sequence: None,
                 pinned: false,
                 use_warp_credits_instead_of_chatgpt: false,
+                local_agent: None,
             }),
         )
         .expect("restored source conversation should build");
@@ -4282,6 +4294,7 @@ fn test_fork_conversation_title_override_replaces_prefix() {
                 last_event_sequence: None,
                 pinned: false,
                 use_warp_credits_instead_of_chatgpt: false,
+                local_agent: None,
             }),
         )
         .expect("restored source conversation should build");
@@ -4373,6 +4386,7 @@ fn hydrate_remote_child_placeholder_with_cloud_transcript_preserves_placeholder_
                 last_event_sequence: None,
                 pinned: false,
                 use_warp_credits_instead_of_chatgpt: false,
+                local_agent: None,
             }),
         )
         .expect("placeholder conversation should build");
@@ -4420,6 +4434,7 @@ fn hydrate_remote_child_placeholder_with_cloud_transcript_preserves_placeholder_
                 last_event_sequence: None,
                 pinned: false,
                 use_warp_credits_instead_of_chatgpt: false,
+                local_agent: None,
             }),
         )
         .expect("cloud conversation should build");
@@ -5217,6 +5232,7 @@ fn straddle_rewind_followup_requests_are_clean_and_durable() {
                 last_event_sequence: None,
                 pinned: false,
                 use_warp_credits_instead_of_chatgpt: false,
+                local_agent: None,
             }),
         )
         .expect("conversation should build");

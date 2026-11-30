@@ -1,3 +1,5 @@
+mod local_history;
+
 use std::collections::{HashMap, HashSet};
 
 use ai::agent::orchestration_config::{OrchestrationConfig, OrchestrationConfigStatus};
@@ -70,7 +72,8 @@ use crate::notebooks::NotebookId;
 use crate::persistence::ModelEvent;
 use crate::persistence::model::{
     AgentConversationData, ChargedUsageTotals, ContextWindowSegment, ConversationUsageMetadata,
-    ModelTokenUsage, PRIMARY_AGENT_CATEGORY, PersistedAutoexecuteMode, ToolUsageMetadata,
+    LocalAgentConversationData, ModelTokenUsage, PRIMARY_AGENT_CATEGORY, PersistedAutoexecuteMode,
+    ToolUsageMetadata,
 };
 use crate::server::ids::ServerId;
 use crate::terminal::general_settings::GeneralSettings;
@@ -446,6 +449,7 @@ pub struct AIConversation {
     /// Whether the user chose Warp-funded inference for this conversation after a ChatGPT
     /// token-sharing failure. Sticky for the rest of the conversation and inherited by forks.
     use_warp_credits_instead_of_chatgpt: bool,
+    local_agent: Option<LocalAgentConversationData>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -524,6 +528,7 @@ impl AIConversation {
             local_child_restoration_status: None,
             local_subtree_startup_pending: false,
             use_warp_credits_instead_of_chatgpt: false,
+            local_agent: None,
         }
     }
 
@@ -555,6 +560,9 @@ impl AIConversation {
         tasks: Vec<api::Task>,
         conversation_data: Option<AgentConversationData>,
     ) -> Result<Self, RestoreConversationError> {
+        let local_agent = conversation_data
+            .as_ref()
+            .and_then(|data| data.local_agent.as_ref());
         let (task_store, todo_lists, status) = if tasks.is_empty() {
             // Bypass `derive_status_from_root_task`: it would return `Success`
             // for a root with no exchanges, silently misclassifying a restored
@@ -581,8 +589,14 @@ impl AIConversation {
 
             let mut api_tasks_and_exchanges_by_id: HashMap<_, _> = api_tasks_by_id
                 .into_iter()
-                .map(|(id, task)| {
-                    let exchanges = task.into_exchanges();
+                .map(|(id, mut task)| {
+                    if let Some(local_agent) = local_agent {
+                        local_history::restore_unknown_tool_results(&mut task, local_agent);
+                    }
+                    let mut exchanges = task.into_exchanges();
+                    if let Some(local_agent) = local_agent {
+                        local_history::restore_exchange_outcomes(&task, &mut exchanges, local_agent);
+                    }
                     (id, (task, exchanges))
                 })
                 .collect();
@@ -661,6 +675,7 @@ impl AIConversation {
             last_event_sequence,
             pinned,
             use_warp_credits_instead_of_chatgpt,
+            local_agent,
         ) = if let Some(data) = conversation_data {
             let server_conversation_token = data
                 .server_conversation_token
@@ -718,6 +733,7 @@ impl AIConversation {
                 data.last_event_sequence,
                 data.pinned,
                 data.use_warp_credits_instead_of_chatgpt,
+                data.local_agent,
             )
         } else {
             (
@@ -737,26 +753,42 @@ impl AIConversation {
                 None,
                 false,
                 false,
+                None,
             )
         };
-        let driver = if is_remote_child {
+        let driver = if local_agent.is_some() {
+            ConversationDriver::LocalAgent
+        } else if is_remote_child {
             ConversationDriver::RemoteChild
         } else {
             ConversationDriver::Native
         };
+
+        let status_error = local_agent
+            .as_ref()
+            .and_then(|_| task_store.root_task())
+            .and_then(Task::last_exchange)
+            .and_then(|exchange| match &exchange.output_status {
+                AIAgentOutputStatus::Finished {
+                    finished_output: FinishedAIAgentOutput::Error { error, .. },
+                } => Some(error.clone()),
+                _ => None,
+            });
 
         Ok(Self {
             id,
             driver,
             task_store,
             status,
-            status_error: None,
+            status_error,
             todo_lists,
             // TODO(alokedesai): Support session restoration for code review comments.
             code_review: None,
             has_opened_code_review: false,
             conversation_usage_metadata,
-            server_conversation_token,
+            server_conversation_token: (!driver.is_local_agent())
+                .then_some(server_conversation_token)
+                .flatten(),
             task_id: run_id.as_deref().and_then(|id| id.parse().ok()),
             forked_from_server_conversation_token,
             server_metadata: None,
@@ -785,6 +817,7 @@ impl AIConversation {
             local_child_restoration_status: None,
             use_warp_credits_instead_of_chatgpt,
             local_subtree_startup_pending: false,
+            local_agent,
         })
     }
 
@@ -848,6 +881,17 @@ impl AIConversation {
 
     pub fn set_driver(&mut self, driver: ConversationDriver) {
         self.driver = driver;
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn local_agent_history(&self) -> Option<&LocalAgentConversationData> {
+        self.local_agent.as_ref()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn local_agent_history_mut(&mut self) -> &mut LocalAgentConversationData {
+        self.driver = ConversationDriver::LocalAgent;
+        self.local_agent.get_or_insert_with(Default::default)
     }
 
     /// Whether the conversation is a [`ConversationDriver::SharedSessionViewer`]. Prefer asking
@@ -4035,14 +4079,8 @@ impl AIConversation {
         &mut self,
         ctx: &mut ModelContext<BlocklistAIHistoryModel>,
     ) {
-        // Remote child placeholder conversations are rediscovered on restore via the
-        // ancestor-list seed, so a persisted row would only risk going stale.
-        if !self.driver.is_persisted_locally() {
-            return;
-        }
-
-        // Check if session restoration is enabled before writing any state.
-        if !*GeneralSettings::as_ref(ctx).restore_session
+        if !self.driver.is_persisted_locally()
+            || !*GeneralSettings::as_ref(ctx).restore_session
             || !AppExecutionMode::as_ref(ctx).can_save_session()
         {
             return;
@@ -4056,6 +4094,49 @@ impl AIConversation {
             return;
         };
 
+        let event = self.persistence_event(None);
+        if self.driver.is_local_agent() {
+            // Keep local transcript snapshots in order with the pre-prompt commit.
+            let _ = sqlite_sender.try_send(event);
+            return;
+        }
+        ctx.spawn(
+            async move {
+                if let Err(e) = sqlite_sender.send(event) {
+                    log::warn!("Failed to send updated AI tasks to sqlite writer thread: {e:?}");
+                }
+            },
+            |_, _, _| {},
+        );
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn commit_local_agent_prompt(
+        &self,
+        ctx: &AppContext,
+    ) -> Result<Option<futures::channel::oneshot::Receiver<bool>>, crate::ai::local_agent::Problem>
+    {
+        use crate::ai::local_agent::Problem;
+
+        if !*GeneralSettings::as_ref(ctx).restore_session {
+            return Ok(None);
+        }
+        let sqlite_sender = GlobalResourceHandlesProvider::as_ref(ctx)
+            .get()
+            .model_event_sender
+            .as_ref()
+            .ok_or(Problem::HistoryUnavailable)?;
+        let (committed, confirmation) = futures::channel::oneshot::channel();
+        sqlite_sender
+            .try_send(self.persistence_event(Some(committed)))
+            .map_err(|_| Problem::HistoryUnavailable)?;
+        Ok(Some(confirmation))
+    }
+
+    fn persistence_event(
+        &self,
+        committed: Option<futures::channel::oneshot::Sender<bool>>,
+    ) -> ModelEvent {
         let reverted_action_ids = if self.reverted_action_ids.is_empty() {
             None
         } else {
@@ -4086,7 +4167,7 @@ impl AIConversation {
             .all_tasks()
             .filter_map(|task| task.source_for_persistence())
             .collect();
-        let event = ModelEvent::UpdateMultiAgentConversation {
+        ModelEvent::UpdateMultiAgentConversation {
             conversation_id: self.id.to_string(),
             updated_tasks,
             conversation_data: AgentConversationData {
@@ -4116,16 +4197,10 @@ impl AIConversation {
                 last_event_sequence: self.last_event_sequence,
                 pinned: self.pinned,
                 use_warp_credits_instead_of_chatgpt: self.use_warp_credits_instead_of_chatgpt,
+                local_agent: self.local_agent.clone(),
             },
-        };
-        ctx.spawn(
-            async move {
-                if let Err(e) = sqlite_sender.send(event) {
-                    log::warn!("Failed to send updated AI tasks to sqlite writer thread: {e:?}");
-                }
-            },
-            |_, _, _| {},
-        );
+            committed,
+        }
     }
 
     pub fn rollback_transaction(&mut self, response_stream_id: &ResponseStreamId) {
@@ -4217,9 +4292,10 @@ impl AIConversation {
     }
 
     pub fn initial_working_directory(&self) -> Option<String> {
-        self.task_store
-            .root_task()
-            .and_then(Task::initial_working_directory)
+        self.local_agent
+            .as_ref()
+            .and_then(|local_agent| local_agent.working_directory.clone())
+            .or_else(|| self.task_store.root_task().and_then(Task::initial_working_directory))
     }
 
     /// Returns the current working directory from the most recent exchange that has one.

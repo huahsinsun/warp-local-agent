@@ -107,7 +107,7 @@ pub(crate) fn initialize(ctx: &AppContext) {
     }
 }
 
-pub(super) fn track(binding: &ExecutionBinding, ctx: &AppContext) {
+pub(crate) fn track(binding: &ExecutionBinding, ctx: &AppContext) {
     if !maintenance_allowed() {
         return;
     }

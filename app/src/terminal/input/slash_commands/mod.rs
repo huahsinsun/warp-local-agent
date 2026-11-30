@@ -478,11 +478,17 @@ impl Input {
         // Safety net: commands whose availability requires AI should not execute when AI is
         // globally disabled. They're normally filtered out of the slash command menu, but this
         // protects keybinding-triggered execution where a bound key may still address the command.
-        if command.availability.contains(Availability::AI_ENABLED)
-            && !AISettings::as_ref(ctx).is_any_ai_enabled(ctx)
-        {
-            show_error_toast(format!("{} requires AI to be enabled", command.name), ctx);
-            return true;
+        if command.availability.contains(Availability::AI_ENABLED) {
+            let ai_settings = AISettings::as_ref(ctx);
+            let enabled = if command.kind == SlashCommandKind::Conversations {
+                ai_settings.is_conversation_history_available(ctx)
+            } else {
+                ai_settings.is_any_ai_enabled(ctx)
+            };
+            if !enabled {
+                show_error_toast(format!("{} requires AI to be enabled", command.name), ctx);
+                return true;
+            }
         }
 
         // Handle the slash command action based on its kind

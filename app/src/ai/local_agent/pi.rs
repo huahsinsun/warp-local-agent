@@ -1,6 +1,7 @@
 use std::env;
 use std::ffi::OsStr;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -12,6 +13,7 @@ use reqwest::header::HeaderValue;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::time;
+use uuid::Uuid;
 use version_compare::Cmp;
 
 use super::proxy::ModelProxy;
@@ -21,6 +23,7 @@ use super::{ExecutionBinding, ModelConfig, Problem};
 
 const PROVIDER: &str = "warp-local";
 const RPC_TIMEOUT: Duration = Duration::from_secs(12);
+const SESSION_FILE: &str = "history.jsonl";
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) enum PiEvent {
@@ -123,6 +126,8 @@ pub(crate) struct Pi {
     guest_scope: Option<GuestProcessScope>,
     proxy: ModelProxy,
     _profile: Option<TempDir>,
+    _session_lock: Option<File>,
+    session_id: Uuid,
     request_number: u64,
     prompt_active: bool,
     _install_lease: File,
@@ -132,6 +137,7 @@ impl Pi {
     pub async fn start(
         binding: ExecutionBinding,
         session: String,
+        expected_session_id: Option<String>,
         config: ModelConfig,
         authorization: Option<HeaderValue>,
     ) -> Result<Self, Problem> {
@@ -153,16 +159,18 @@ impl Pi {
                 },
             },
         });
-        let (mut command, profile, guest_scope) = match &binding {
+        let resume = expected_session_id.is_some();
+        let (mut command, profile, session_lock, guest_scope) = match &binding {
             ExecutionBinding::Windows { cwd, path } => {
-                let (command, profile) =
-                    WindowsPi::prepare(cwd, path, &session, &config.model, &models)
+                let (command, profile, lock) =
+                    WindowsPi::prepare(cwd, path, &session, resume, &config.model, &models)
                         .await.map_err(|problem| updates::launch_error(&binding, problem))?;
-                (command, Some(profile), None)
+                (command, Some(profile), Some(lock), None)
             }
             ExecutionBinding::Wsl(binding) => {
-                let (command, scope) = GuestProcessScope::launch(binding, &session, &config.model)?;
-                (command, None, Some(scope))
+                let (command, scope) =
+                    GuestProcessScope::launch(binding, &session, resume, &config.model)?;
+                (command, None, None, Some(scope))
             }
         };
         let launch_error = || {
@@ -186,6 +194,8 @@ impl Pi {
             guest_scope,
             proxy,
             _profile: profile,
+            _session_lock: session_lock,
+            session_id: Uuid::nil(),
             request_number: 0,
             prompt_active: false,
             _install_lease: install_lease,
@@ -198,9 +208,12 @@ impl Pi {
                     .prepare(&binding.shell, &models, &mut pi.input, &mut pi.output)
                     .await?;
             }
-            pi.initialize(&config.model)
+            pi.initialize(&config.model, expected_session_id.as_deref())
                 .await
-                .map_err(|_| pi.incompatible())?;
+                .map_err(|problem| match problem {
+                    Problem::SessionUnavailable => problem,
+                    _ => pi.incompatible(),
+                })?;
             if updates::needs_recovery_check(&binding) {
                 let entries = pi.call("get_entries", json!({})).await.map_err(|_| pi.incompatible())?;
                 if !entries["entries"].is_array() {
@@ -213,7 +226,8 @@ impl Pi {
         .await
         .unwrap_or_else(|_| Err(pi.incompatible()));
         if let Err(problem) = result {
-            return Err(if pi.terminate().await {
+            let confirmed = pi.terminate().await;
+            return Err(if confirmed || matches!(problem, Problem::WslUnavailable(_)) {
                 updates::launch_error(&binding, problem)
             } else {
                 Problem::StopUnconfirmed
@@ -222,13 +236,17 @@ impl Pi {
         Ok(pi)
     }
 
+    pub fn session_id(&self) -> Uuid {
+        self.session_id
+    }
+
     fn incompatible(&self) -> Problem {
         self.guest_scope
             .as_ref()
             .map_or(Problem::PiIncompatible, GuestProcessScope::incompatible)
     }
 
-    async fn initialize(&mut self, model: &str) -> Result<(), Problem> {
+    async fn initialize(&mut self, model: &str, expected_session_id: Option<&str>) -> Result<(), Problem> {
         let state = self.call("get_state", json!({})).await?;
         let model_state = &state["model"];
         if model_state["provider"] != PROVIDER
@@ -238,6 +256,18 @@ impl Pi {
         {
             return Err(Problem::PiIncompatible);
         }
+        let session_id = state["sessionId"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or(Problem::SessionUnavailable)?;
+        match expected_session_id {
+            Some(expected) if Uuid::parse_str(expected).ok() != Some(session_id) => {
+                return Err(Problem::SessionUnavailable);
+            }
+            None if state["messageCount"] != 0 => return Err(Problem::SessionUnavailable),
+            Some(_) | None => {}
+        }
+        self.session_id = session_id;
         self.call("set_auto_retry", json!({"enabled": false}))
             .await?;
         self.call("set_auto_compaction", json!({"enabled": false}))
@@ -422,22 +452,6 @@ impl Pi {
     }
 }
 
-fn existing_session(directory: &Path) -> Result<Option<PathBuf>, Problem> {
-    let files = std::fs::read_dir(directory).map_err(|_| Problem::SessionUnavailable)?;
-    let mut session = None;
-    for file in files {
-        let file = file.map_err(|_| Problem::SessionUnavailable)?;
-        let path = file.path();
-        if path.extension() == Some(OsStr::new("jsonl")) {
-            if session.is_some() || !file.file_type().is_ok_and(|kind| kind.is_file()) {
-                return Err(Problem::SessionUnavailable);
-            }
-            session = Some(path);
-        }
-    }
-    Ok(session)
-}
-
 pub(super) struct WindowsPi {
     executable: PathBuf,
     entrypoint: Option<PathBuf>,
@@ -449,9 +463,10 @@ impl WindowsPi {
         cwd: &Path,
         path: &str,
         session: &str,
+        resume: bool,
         model: &str,
         models: &Value,
-    ) -> Result<(Command, TempDir), Problem> {
+    ) -> Result<(Command, TempDir, File), Problem> {
         if !cwd.is_dir() {
             return Err(Problem::WorkingDirectoryUnavailable);
         }
@@ -460,36 +475,43 @@ impl WindowsPi {
         let profiles_dir = root.join("profiles").join("windows");
         let session_dir = root.join("sessions").join("windows").join(session);
         std::fs::create_dir_all(&profiles_dir).map_err(|_| Problem::SettingsUnavailable)?;
-        std::fs::create_dir_all(&session_dir).map_err(|_| Problem::SettingsUnavailable)?;
-        let profile =
-            tempfile::tempdir_in(&profiles_dir).map_err(|_| Problem::SettingsUnavailable)?;
+        if !resume {
+            std::fs::create_dir_all(&session_dir).map_err(|_| Problem::SessionUnavailable)?;
+        }
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(session_dir.join("session.lock"))
+            .map_err(|_| Problem::SessionUnavailable)?;
+        lock.try_lock().map_err(|error| match error {
+            std::fs::TryLockError::WouldBlock => Problem::SessionBusy,
+            std::fs::TryLockError::Error(_) => Problem::SessionUnavailable,
+        })?;
+        let session_file = session_dir.join(SESSION_FILE);
+        match std::fs::symlink_metadata(&session_file) {
+            Ok(metadata) if metadata.is_file() && (!resume || metadata.len() != 0) => {}
+            Err(error) if !resume && error.kind() == io::ErrorKind::NotFound => {
+                File::create_new(&session_file).map_err(|_| Problem::SessionUnavailable)?;
+            }
+            Ok(_) | Err(_) => return Err(Problem::SessionUnavailable),
+        }
+        let profile = tempfile::tempdir_in(&profiles_dir).map_err(|_| Problem::SettingsUnavailable)?;
         launch.verify_version(path, profile.path()).await?;
         std::fs::write(profile.path().join("models.json"), models.to_string())
             .map_err(|_| Problem::SettingsUnavailable)?;
 
         let mut command = launch.command(path, profile.path(), cwd, true);
-        command
-            .args([
-                "--mode",
-                "rpc",
-                "--no-approve",
-                "--no-extensions",
-                "--no-mcp",
-                "--no-skills",
-                "--no-prompt-templates",
-                "--provider",
-                PROVIDER,
-                "--model",
-                model,
-                "--tools",
-                "read,powershell,edit,write",
-                "--session-dir",
-            ])
-            .arg(&session_dir);
-        if let Some(session_file) = existing_session(&session_dir)? {
-            command.arg("--session").arg(session_file);
-        }
-        Ok((command, profile))
+        command.args([
+            "--mode", "rpc", "--no-approve", "--no-extensions", "--no-mcp", "--no-skills",
+            "--no-prompt-templates", "--provider", PROVIDER, "--model", model,
+            "--tools", "read,powershell,edit,write", "--session-dir",
+        ])
+        .arg(&session_dir)
+        .arg("--session")
+        .arg(session_file);
+        Ok((command, profile, lock))
     }
 
     pub(super) fn find(path: &str) -> Result<Self, Problem> {

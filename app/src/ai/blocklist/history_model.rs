@@ -1849,12 +1849,14 @@ impl BlocklistAIHistoryModel {
             pinned: false,
             use_warp_credits_instead_of_chatgpt: source_conversation
                 .use_warp_credits_instead_of_chatgpt(),
+            local_agent: None,
         };
         let forked_conversation_id = AIConversationId::new();
         if let Err(e) = sqlite_sender.send(ModelEvent::UpdateMultiAgentConversation {
             conversation_id: forked_conversation_id.to_string(),
             updated_tasks: updated_tasks_with_new_ids.clone(),
             conversation_data: conversation_data.clone(),
+            committed: None,
         }) {
             return Err(anyhow!("Failed to persist forked conversation: {e:?}."));
         }
@@ -2028,6 +2030,7 @@ impl BlocklistAIHistoryModel {
             last_event_sequence: None,
             pinned: false,
             use_warp_credits_instead_of_chatgpt: conversation.use_warp_credits_instead_of_chatgpt(),
+            local_agent: None,
         };
 
         let forked_conversation_id = AIConversationId::new();
@@ -2035,6 +2038,7 @@ impl BlocklistAIHistoryModel {
             conversation_id: forked_conversation_id.to_string(),
             updated_tasks: updated_tasks_with_new_ids.clone(),
             conversation_data: conversation_data.clone(),
+            committed: None,
         }) {
             return Err(anyhow!(
                 "Failed to persist forked conversation at block: {e:?}."
@@ -3134,6 +3138,7 @@ fn merged_remote_child_placeholder_conversation_data(
         root_task_is_optimistic: None,
         autoexecute_override: None,
         use_warp_credits_instead_of_chatgpt: false,
+        local_agent: None,
     }
 }
 

@@ -7207,6 +7207,13 @@ impl TerminalView {
         conversation_id: &AIConversationId,
         ctx: &mut ViewContext<Self>,
     ) {
+        if BlocklistAIHistoryModel::as_ref(ctx)
+            .conversation(conversation_id)
+            .is_some_and(|conversation| conversation.driver().is_local_agent())
+        {
+            self.handle_continue_conversation(conversation_id, ctx);
+            return;
+        }
         // If `AgentView` is enabled, this button is only rendered when the agent view is already
         // active for the selected conversation, so this call is redundant.
         if !FeatureFlag::AgentView.is_enabled() {

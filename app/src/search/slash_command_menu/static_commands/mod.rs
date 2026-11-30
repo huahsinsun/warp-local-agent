@@ -44,6 +44,8 @@ bitflags! {
         /// is enabled. Commands that require this bit are hidden everywhere except the V2
         /// cloud-mode composing input.
         const CLOUD_MODE_V2_COMPOSER = 1 << 10;
+        /// Indicates that locally stored conversation history can be opened without AI.
+        const LOCAL_CONVERSATION_HISTORY = 1 << 11;
     }
 }
 /// Stable identity for a static slash command.
@@ -242,6 +244,8 @@ impl StaticCommand {
 
     pub fn is_active(&self, session_context: Availability) -> bool {
         session_context.contains(self.availability)
+            || (self.kind == SlashCommandKind::Conversations
+                && session_context.contains(Availability::LOCAL_CONVERSATION_HISTORY))
     }
 
     pub fn argument_hint(&self) -> Option<SlashCommandArgumentHint> {
