@@ -57,6 +57,15 @@ pub fn reopen_local_agent_history(id: &str) -> TestStep {
                 );
             });
         })
+        .add_named_assertion("Reopening focuses the Local Agent input", |app, window_id| {
+            let terminal = terminal_view(app, window_id, 0, 0);
+            terminal.read(app, |view, ctx| {
+                let ai_input = view
+                    .input()
+                    .read(ctx, |input, ctx| input.input_type(ctx).is_ai());
+                async_assert!(ai_input, "The restored conversation still has shell input")
+            })
+        })
 }
 
 #[cfg(windows)]
