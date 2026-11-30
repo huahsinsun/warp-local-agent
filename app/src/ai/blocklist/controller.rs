@@ -3009,6 +3009,9 @@ impl BlocklistAIController {
             );
             return;
         };
+        if conversation.driver().is_local_agent() {
+            return;
+        }
         let task_id = {
             let terminal_model = self.terminal_model.lock();
             let active_block = terminal_model.block_list().active_block();
