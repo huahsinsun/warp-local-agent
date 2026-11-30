@@ -150,6 +150,8 @@ impl ConversationRestorationInNewPaneType {
     /// Returns the initial working directory from the conversation, if available.
     pub fn initial_working_directory(&self) -> Option<String> {
         match self {
+            // The pane's shell may belong to a different execution environment than Pi.
+            Self::Historical { conversation, .. } if conversation.driver().is_local_agent() => None,
             Self::Historical { conversation, .. } | Self::Forked { conversation, .. } => {
                 conversation.initial_working_directory()
             }

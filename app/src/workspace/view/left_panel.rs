@@ -110,13 +110,13 @@ impl ToolPanelView {
                 }
             }
             ToolPanelView::ConversationListView => {
-                if AuthStateProvider::as_ref(app)
+                if AISettings::as_ref(app).is_conversation_history_available(app) {
+                    ToolPanelAvailability::Available
+                } else if AuthStateProvider::as_ref(app)
                     .get()
                     .is_anonymous_or_logged_out()
                 {
                     ToolPanelAvailability::RequiresAccount
-                } else if AISettings::as_ref(app).is_conversation_history_available(app) {
-                    ToolPanelAvailability::Available
                 } else {
                     ToolPanelAvailability::RequiresAi
                 }

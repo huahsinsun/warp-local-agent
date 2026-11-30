@@ -2292,6 +2292,10 @@ impl AISettings {
     /// an onboarding choice can take effect automatically after signup and AI
     /// enablement without asking the user to toggle the setting again.
     pub fn is_conversation_history_available(&self, app: &AppContext) -> bool {
+        #[cfg(windows)]
+        if crate::ai::local_agent::is_enabled() {
+            return true;
+        }
         self.is_any_ai_enabled(app)
     }
 

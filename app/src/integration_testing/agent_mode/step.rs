@@ -64,10 +64,13 @@ pub fn checkpoint_active_local_agent_conversation(action: impl Fn(String) + 'sta
     new_step_with_default_assertions("End the first process during the pending reply")
         .with_action(move |app, window_id, _| {
             let terminal = terminal_view(app, window_id, 0, 0);
-            let conversation = BlocklistAIHistoryModel::as_ref(app)
-                .active_conversation(terminal.id())
-                .expect("The checkpoint requires an active conversation");
-            action(conversation.id().to_string());
+            let id = app.read(|ctx| {
+                BlocklistAIHistoryModel::as_ref(ctx)
+                    .active_conversation(terminal.id())
+                    .expect("The checkpoint requires an active conversation")
+                    .id()
+            });
+            action(id.to_string());
         })
 }
 
