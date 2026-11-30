@@ -577,7 +577,7 @@ if [ -z "$WARP_BOOTSTRAPPED" ]; then
         local local_agent_environment=""
         if [[ "@@WARP_LOCAL_AGENT_PROMPT@@" == 1 && -n "${WSL_DISTRO_NAME-}" && -z "${WARP_IS_SSH-}${SSH_CONNECTION-}${SSH_CLIENT-}${SSH_TTY-}" ]]; then
           local_agent_environment=$({
-            printf '%s\0' "$WSL_DISTRO_NAME" "$(/usr/bin/id -un)" "$EUID" "$PATH" "${VIRTUAL_ENV-}"
+            printf '%s\0' "$WSL_DISTRO_NAME" "$(/usr/bin/id -un)" "$EUID" "$PATH" "${VIRTUAL_ENV-}" "${SSH_AUTH_SOCK-}"
             builtin pwd -P 2>/dev/null
           } | /usr/bin/head -c 12289 | /usr/bin/od -An -v -tx1 | /usr/bin/tr -d ' \n')
         fi

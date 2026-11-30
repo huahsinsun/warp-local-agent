@@ -18,6 +18,23 @@ use crate::schedule::ScheduleSubcommand;
 use crate::secret::{CodexMethod, CreateProvider, SecretCommand};
 use crate::task::{MessageCommand, TaskCommand};
 
+#[cfg(windows)]
+#[test]
+fn explorer_directory_survives_uri_query_decoding() {
+    let directory = r"C:\研发 & tools\C++ #3\percent%20";
+    for action in ["new_tab", "new_window"] {
+        let url = format!("warplocalagent://action/{action}");
+        let args = Args::try_parse_from(["warp", &url, "--explorer-directory", directory])
+            .unwrap()
+            .into_app_args();
+        let [(key, value)] = &args.urls[0].query_pairs().collect::<Vec<_>>()[..] else {
+            panic!("expected the selected folder in the action URL");
+        };
+        assert_eq!(key, "path");
+        assert_eq!(value, directory);
+    }
+}
+
 #[test]
 fn identifies_worker_subcommands() {
     assert!(is_worker_invocation("minidump-server"));

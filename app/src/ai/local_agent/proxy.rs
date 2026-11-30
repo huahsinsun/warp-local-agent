@@ -147,6 +147,10 @@ async fn forward(State(state): State<ProxyState>, headers: HeaderMap, body: Byte
     if !status.is_success() {
         let problem = match status {
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Problem::EndpointUnauthorized,
+            StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
+                Problem::EndpointBusy
+            }
+            StatusCode::BAD_GATEWAY | StatusCode::GATEWAY_TIMEOUT => Problem::EndpointUnavailable,
             _ => Problem::EndpointRejected,
         };
         state.record_failure(problem);

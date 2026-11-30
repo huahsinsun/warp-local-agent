@@ -8,7 +8,7 @@ use warpui::{
 };
 
 use super::{WarpAgentPageAction, WarpAgentPageView};
-use crate::ai::local_agent::{CredentialChange, ModelConfig, ModelEnvironment, updates};
+use crate::ai::local_agent::{CredentialChange, ModelConfig, ModelEnvironment, Problem, updates};
 use crate::appearance::{Appearance, AppearanceEvent};
 use crate::editor::{EditorView, SingleLineEditorOptions, TextOptions};
 use crate::settings_view::editor_text_colors;
@@ -306,9 +306,20 @@ impl TypedActionView for LocalModelForm {
                     .save(&self.environment, change, ctx)
                     .map(|()| "Saved. New conversations use these model settings.")
             }
-            LocalModelAction::RemoveKey => ModelConfig::load(&self.environment)
-                .and_then(|config| config.save(&self.environment, CredentialChange::Remove, ctx))
-                .map(|()| "Saved API key removed."),
+            LocalModelAction::RemoveKey => {
+                ModelConfig::load(&self.environment).and_then(|config| {
+                    let displayed = ModelConfig {
+                        endpoint: self.endpoint.as_ref(ctx).buffer_text(ctx),
+                        model: config.model.clone(),
+                    }
+                    .validated()?;
+                    if displayed.endpoint != config.endpoint {
+                        return Err(Problem::UnsavedEndpoint);
+                    }
+                    config.save(&self.environment, CredentialChange::Remove, ctx)?;
+                    Ok("Saved API key removed.")
+                })
+            }
         };
         self.status = Some(match result {
             Ok(status) => {

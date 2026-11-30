@@ -12,10 +12,10 @@ pub(crate) use pi::{Pi, PiEvent, PiToolResult};
 use serde::{Deserialize, Serialize};
 use warp_core::channel::ChannelState;
 use warpui::{AppContext, SingletonEntity as _};
-use wsl::WslBinding;
-pub(crate) use wsl::WslPrompt;
+use wsl::{WslBinding, WslPrompt};
 
 use crate::terminal::ShellLaunchData;
+use crate::terminal::model::ansi::LocalAgentEnvironment;
 use crate::terminal::model::session::active_session::ActiveSession;
 use crate::terminal::model::session::{Session, SessionInfo};
 use crate::terminal::model::terminal_model::{SubshellInitializationInfo, TerminalModel};
@@ -49,11 +49,14 @@ impl ExecutionBinding {
         if is_ssh_session(&shell) {
             return Err(Problem::SshSession);
         }
-        let (metadata, wsl_prompt) = model
+        let (metadata, environment) = model
             .idle_local_agent_prompt(shell.id())
             .ok_or(Problem::ShellNotReady)?;
         if let Some(distro) = local_wsl_distro(&shell, ctx) {
-            let prompt = wsl_prompt
+            let Some(LocalAgentEnvironment::Wsl(encoded)) = environment else {
+                return Err(Problem::WslPromptUnavailable(distro.to_owned()));
+            };
+            let prompt = WslPrompt::decode(encoded)
                 .filter(|prompt| prompt.distro == distro && prompt.user == shell.user())
                 .ok_or_else(|| Problem::WslPromptUnavailable(distro.to_owned()))?;
             let path = shell
@@ -63,7 +66,7 @@ impl ExecutionBinding {
                 .filter(|path| wsl::absolute_path(path))
                 .ok_or_else(|| Problem::WslPromptUnavailable(distro.to_owned()))?;
             let binding = Self::Wsl(WslBinding {
-                prompt: prompt.clone(),
+                prompt,
                 shell: path.clone(),
             });
             updates::track(&binding, ctx);
@@ -89,13 +92,13 @@ impl ExecutionBinding {
             .map(PathBuf::from)
             .filter(|cwd| cwd.is_absolute())
             .ok_or(Problem::WorkingDirectoryUnavailable)?;
-        let path = shell
-            .path()
-            .as_ref()
-            .filter(|path| !path.is_empty())
-            .ok_or(Problem::UnsupportedSession)?
-            .clone();
-        let binding = Self::Windows { cwd, path };
+        let Some(LocalAgentEnvironment::Windows { path }) = environment else {
+            return Err(Problem::ShellNotReady);
+        };
+        let binding = Self::Windows {
+            cwd,
+            path: path.clone(),
+        };
         updates::track(&binding, ctx);
         Ok(binding)
     }
@@ -225,6 +228,8 @@ pub(crate) enum Problem {
     StopUnconfirmed,
     #[error("Enter an HTTP or HTTPS model endpoint without credentials, a query, or a fragment.")]
     InvalidEndpoint,
+    #[error("Save the endpoint before removing its API key.")]
+    UnsavedEndpoint,
     #[error("Enter a model ID without whitespace.")]
     InvalidModel,
     #[error("Could not read or save the local model settings.")]
@@ -241,6 +246,8 @@ pub(crate) enum Problem {
         "The local model endpoint rejected the request. Check the endpoint and model in Settings."
     )]
     EndpointRejected,
+    #[error("The model endpoint is busy. Wait a moment before sending the prompt again.")]
+    EndpointBusy,
     #[error("The local model endpoint rejected the credentials. Check the API key in Settings.")]
     EndpointUnauthorized,
 }

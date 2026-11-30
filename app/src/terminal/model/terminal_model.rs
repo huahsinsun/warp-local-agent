@@ -387,7 +387,7 @@ pub struct TerminalModel {
     block_list: BlockList,
     lifecycle_coordinator: BlockLifecycleCoordinator,
     #[cfg(windows)]
-    local_agent_prompt: Option<(SessionId, BlockId, crate::ai::local_agent::WslPrompt)>,
+    local_agent_prompt: Option<(SessionId, BlockId, ansi::LocalAgentEnvironment)>,
     /// Whether the blocklist has been cleared in the lifetime of this terminal model.
     pub blocklist_has_been_cleared: bool,
 
@@ -1701,7 +1701,7 @@ impl TerminalModel {
     pub(crate) fn idle_local_agent_prompt(
         &self,
         session: SessionId,
-    ) -> Option<(BlockMetadata, Option<&crate::ai::local_agent::WslPrompt>)> {
+    ) -> Option<(BlockMetadata, Option<&ansi::LocalAgentEnvironment>)> {
         let block = self.block_list.active_block();
         if self.handled_exit
             || self.alt_screen_active
@@ -2508,11 +2508,9 @@ impl TerminalModel {
         let local_agent_environment = data.local_agent_environment.take();
         #[cfg(windows)]
         if crate::ai::local_agent::is_enabled() {
-            self.local_agent_prompt = session_id.and_then(|id| {
-                let environment =
-                    crate::ai::local_agent::WslPrompt::decode(&local_agent_environment?.0)?;
-                Some((id.into(), self.active_block_id().clone(), environment))
-            });
+            self.local_agent_prompt = session_id
+                .zip(local_agent_environment)
+                .map(|(id, env)| (id.into(), self.active_block_id().clone(), env));
         }
         #[cfg(not(windows))]
         drop(local_agent_environment);

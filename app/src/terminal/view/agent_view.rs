@@ -76,6 +76,11 @@ impl TerminalView {
         }
 
         if let Err(e) = self.try_enter_agent_view(initial_prompt, origin.clone(), None, ctx) {
+            #[cfg(windows)]
+            if let EnterAgentViewError::LocalAgentInput(message) = e {
+                self.show_error_toast(message.to_owned(), ctx);
+                return;
+            }
             report_error!(
                 anyhow::Error::new(e).context("Failed to enter agent view for new conversation"),
                 extra: { "origin" => ?origin }
@@ -151,12 +156,14 @@ impl TerminalView {
                 self.show_error_toast(e.to_string(), ctx);
             }
         } else if let Some(conversation) = in_memory_conversation {
-            self.restore_conversation_after_view_creation(
+            if !self.restore_conversation_after_view_creation(
                 RestoredAIConversation::new(conversation),
                 false,
                 RestoreConversationEntryBehavior::PreserveAgentViewState,
                 ctx,
-            );
+            ) {
+                return;
+            }
             if let Err(e) = self.try_enter_agent_view(
                 initial_prompt.clone(),
                 origin.clone(),
@@ -231,6 +238,22 @@ impl TerminalView {
         conversation_id: Option<AIConversationId>,
         ctx: &mut ViewContext<Self>,
     ) -> Result<AIConversationId, EnterAgentViewError> {
+        #[cfg(windows)]
+        let initial_prompt = if origin == AgentViewEntryOrigin::LocalAgent {
+            let has_prompt = initial_prompt.is_some();
+            let query = self
+                .ai_controller
+                .as_ref(ctx)
+                .prepare_local_agent_prompt(
+                    initial_prompt.unwrap_or_default(),
+                    Default::default(),
+                    ctx,
+                )
+                .map_err(EnterAgentViewError::LocalAgentInput)?;
+            has_prompt.then_some(query)
+        } else {
+            initial_prompt
+        };
         // Capture pending context block IDs before entering agent view.
         let pending_attached_blocks = self
             .ai_context_model
@@ -314,15 +337,23 @@ impl TerminalView {
                     }
                 });
 
-                self.ai_controller.update(ctx, |controller, ctx| {
+                did_auto_trigger_request = self.ai_controller.update(ctx, |controller, ctx| {
+                    #[cfg(windows)]
+                    if origin == AgentViewEntryOrigin::LocalAgent {
+                        return controller.submit_prepared_local_agent_query(
+                            initial_prompt,
+                            conversation_id,
+                            false,
+                            ctx,
+                        );
+                    }
                     controller.send_user_query_in_conversation(
                         initial_prompt,
                         conversation_id,
                         None,
                         ctx,
-                    );
+                    )
                 });
-                did_auto_trigger_request = true;
             } else {
                 let appearance = Appearance::handle(ctx).as_ref(ctx);
                 let message = Message::new(vec![

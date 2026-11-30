@@ -61,6 +61,7 @@ else
     session=$5
     model=$6
     session_mode=$7
+    ssh_auth_sock=${8-}
     cd -P -- "$cwd" && [ "$PWD" = "$cwd" ] || fail directory
 
     export PATH="$search_path" SHELL="$shell" PI_OFFLINE=1 NO_PROXY=127.0.0.1
@@ -69,6 +70,9 @@ else
         export VIRTUAL_ENV="$venv"
     else
         unset VIRTUAL_ENV
+    fi
+    if [ -n "$ssh_auth_sock" ] && [ -S "$ssh_auth_sock" ]; then
+        export SSH_AUTH_SOCK="$ssh_auth_sock"
     fi
 fi
 

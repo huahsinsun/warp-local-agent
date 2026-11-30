@@ -22,6 +22,9 @@ use crate::util::bindings::keybinding_name_to_keystroke;
 /// Error returned when entering the agent view fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum EnterAgentViewError {
+    #[cfg(windows)]
+    #[error("{0}")]
+    LocalAgentInput(&'static str),
     #[error("Already in agent mode.")]
     AlreadyInAgentView,
     #[error("Cannot enter agent mode while a command is running.")]

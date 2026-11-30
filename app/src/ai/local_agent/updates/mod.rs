@@ -173,13 +173,14 @@ fn track_target(target: Target, ctx: &AppContext) {
     ctx.background_executor()
         .spawn(async move {
             loop {
+                // Give the foreground conversation the first chance to acquire its Pi lease.
+                time::sleep(POLL_INTERVAL).await;
                 if automatic_enabled() {
                     let target = TARGETS.lock().get(&key).cloned();
                     if let Some(target) = target {
                         let _ = check(target, false).await;
                     }
                 }
-                time::sleep(POLL_INTERVAL).await;
             }
         })
         .detach();

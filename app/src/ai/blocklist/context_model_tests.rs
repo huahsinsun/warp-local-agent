@@ -253,6 +253,49 @@ fn build_test_context_model(app: &mut App) -> ModelHandle<BlocklistAIContextMode
     })
 }
 
+#[cfg(windows)]
+#[test]
+fn local_agent_snapshots_selected_text_before_a_queued_prompt_fires() {
+    use crate::ai::blocklist::controller::input_context::local_agent_prompt;
+
+    App::test((), |mut app| async move {
+        let context = build_test_context_model(&mut app);
+        let row = context.update(&mut app, |model, ctx| {
+            model.set_pending_context_selected_text(Some("original diagnostic".into()), false, ctx);
+            let prompt =
+                local_agent_prompt("Explain the error".into(), model, Default::default(), ctx)
+                    .unwrap();
+            QueuedQuery::new(prompt, QueuedQueryOrigin::AutoQueueToggle)
+        });
+        context.update(&mut app, |model, ctx| {
+            model.set_pending_context_selected_text(Some("new selection".into()), false, ctx);
+        });
+        assert!(row.text().contains("original diagnostic"));
+        assert!(!row.text().contains("new selection"));
+    });
+}
+
+#[cfg(windows)]
+#[test]
+fn local_agent_rejects_unsupported_attachments_without_consuming_them() {
+    use crate::ai::blocklist::controller::input_context::local_agent_prompt;
+
+    App::test((), |mut app| async move {
+        let context = build_test_context_model(&mut app);
+        context.update(&mut app, |model, ctx| {
+            model.append_pending_attachments_for_test(vec![PendingAttachment::File(PendingFile {
+                file_name: "archive.zip".into(),
+                file_path: "archive.zip".into(),
+                mime_type: "application/zip".into(),
+            })]);
+            assert!(
+                local_agent_prompt("Inspect this".into(), model, Default::default(), ctx).is_err()
+            );
+            assert_eq!(model.pending_attachments().len(), 1);
+        });
+    });
+}
+
 /// Builds context state for a TUI conversation surface.
 fn build_tui_context_model(app: &mut App) -> (ModelHandle<BlocklistAIContextModel>, EntityId) {
     initialize_history_persistence_for_tests(app);

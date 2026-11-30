@@ -343,7 +343,7 @@ function warp_precmd --on-event fish_prompt --on-event fish_posterror
     set -l local_agent_environment ""
     if test "@@WARP_LOCAL_AGENT_PROMPT@@" = 1; and test -n "$WSL_DISTRO_NAME"; and test -z "$WARP_IS_SSH$SSH_CONNECTION$SSH_CLIENT$SSH_TTY"
         set local_agent_environment (begin
-            printf '%s\0' "$WSL_DISTRO_NAME" (/usr/bin/id -un) (/usr/bin/id -u) "$PATH" "$VIRTUAL_ENV"
+            printf '%s\0' "$WSL_DISTRO_NAME" (/usr/bin/id -un) (/usr/bin/id -u) "$PATH" "$VIRTUAL_ENV" "$SSH_AUTH_SOCK"
             builtin pwd -P 2>/dev/null
         end | /usr/bin/head -c 12289 | /usr/bin/od -An -v -tx1 | /usr/bin/tr -d ' \n')
     end

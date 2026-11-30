@@ -20,6 +20,7 @@ use crate::local_tty::PtyOptions;
 use crate::local_tty::shell::{ShellStarter, extra_path_entries, ssh_socket_dir};
 
 const HONOR_PS1_NAME: &str = "WARP_HONOR_PS1";
+const LOCAL_AGENT_PROMPT_NAME: &str = "WARP_LOCAL_AGENT_PROMPT";
 const PROMPT_NODE_VERSION_ENABLED_NAME: &str = "WARP_PROMPT_NODE_VERSION_ENABLED";
 const INITIAL_WORKING_DIR_NAME: &str = "WARP_INITIAL_WORKING_DIR";
 const USE_SSH_WRAPPER_NAME: &str = "WARP_USE_SSH_WRAPPER";
@@ -63,6 +64,19 @@ pub(super) fn get_shell_environment_variables(options: &PtyOptions) -> Vec<u16> 
         EnvEntry {
             preferred_key: HONOR_PS1_NAME.into(),
             value: (options.honor_ps1 as usize).to_string().into(),
+        },
+    );
+
+    env.insert(
+        map_key(LOCAL_AGENT_PROMPT_NAME.into()),
+        EnvEntry {
+            preferred_key: LOCAL_AGENT_PROMPT_NAME.into(),
+            value: if ChannelState::is_accountless() {
+                "1"
+            } else {
+                "0"
+            }
+            .into(),
         },
     );
 

@@ -15,6 +15,8 @@ $env:WARP_DATA_PROFILE = [Guid]::NewGuid().ToString('N')
 
 Accountless mode opens a terminal on first launch. Shell commands and their subprocesses use the host's network normally. Warp service connections are disabled inside the desktop app.
 
+The built-in Local Agent reaches its model through a Windows loopback proxy. WSL 2 sessions need mirrored networking so Linux can reach that proxy at `127.0.0.1`. Windows PowerShell sessions reach it directly.
+
 Run the GUI regressions directly on Windows with PowerShell and LLVM's `libclang.dll` available. Point `LIBCLANG_PATH` at the DLL's directory if the build cannot discover it. Each case runs in a temporary Warp and PowerShell profile.
 
 ```powershell

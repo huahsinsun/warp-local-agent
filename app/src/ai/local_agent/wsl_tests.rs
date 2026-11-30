@@ -21,6 +21,31 @@ fn decodes_the_prompt_path_and_virtual_environment_verbatim() {
         Some("/home/developer/研发 工作/.venv")
     );
     assert_eq!(prompt.cwd, "/home/developer/研发 工作");
+    assert_eq!(prompt.ssh_auth_sock, None);
+}
+
+#[test]
+fn captures_the_ssh_agent_from_the_originating_shell() {
+    let socket = "/tmp/ssh agent/agent.123";
+    let encoded = hex::encode(
+        [
+            "Ubuntu",
+            "developer",
+            "1001",
+            "/usr/bin",
+            "",
+            socket,
+            "/home/developer\n",
+        ]
+        .join("\0"),
+    );
+    assert_eq!(
+        WslPrompt::decode(&encoded)
+            .unwrap()
+            .ssh_auth_sock
+            .as_deref(),
+        Some(socket)
+    );
 }
 
 #[test]

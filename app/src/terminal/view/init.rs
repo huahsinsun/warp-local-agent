@@ -1130,7 +1130,11 @@ fn register_input_mode_bindings(app: &mut AppContext) {
         TerminalAction::StartNewAgentConversation {
             origin: AgentViewEntryOrigin::LocalAgent,
         },
-        id!("Terminal") & !id!("Input") & !id!("LongRunningCommand") & !id!("AltScreen"),
+        id!("Terminal")
+            & !id!("Input")
+            & !id!("LongRunningCommand")
+            & !id!("AltScreen")
+            & !id!(CLI_AGENT_SESSION_ACTIVE_KEY),
     )
     .with_enabled(crate::ai::local_agent::is_enabled)]);
 

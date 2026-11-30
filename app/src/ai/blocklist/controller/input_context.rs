@@ -308,6 +308,100 @@ fn find_block_attachment_in_all_terminals(
     None
 }
 
+#[cfg(windows)]
+pub(in crate::ai::blocklist) fn local_agent_prompt(
+    mut query: String,
+    context: &BlocklistAIContextModel,
+    additional_attachments: HashMap<String, AIAgentAttachment>,
+    ctx: &AppContext,
+) -> Result<String, &'static str> {
+    if !context.pending_attachments().is_empty() {
+        return Err(
+            "Remove the file or image attachment. You can include its path or paste text into the Local Agent prompt.",
+        );
+    }
+    let mut attachments = parse_context_attachments(&query, context, ctx);
+    attachments.extend(additional_attachments);
+    // The terminal view submitting its initial prompt is borrowed and absent from the window's
+    // view list. Its context model can still resolve that terminal's blocks.
+    for capture in BLOCK_CONTEXT_ATTACHMENT_REGEX.captures_iter(&query) {
+        if !attachments.contains_key(&capture[0]) {
+            let id = BlockId::from(capture[1].to_owned());
+            let Some(AIAgentContext::Block(block)) = context.transform_block_to_context(&id, false)
+            else {
+                return Err(
+                    "An attached terminal block is unavailable. Select the output again before sending.",
+                );
+            };
+            attachments.insert(capture[0].to_owned(), AIAgentAttachment::Block(*block));
+        }
+    }
+    for pattern in [
+        &*DIFF_HUNK_ATTACHMENT_REGEX,
+        &*DRIVE_OBJECT_ATTACHMENT_REGEX,
+    ] {
+        if pattern
+            .find_iter(&query)
+            .any(|item| !attachments.contains_key(item.as_str()))
+        {
+            return Err(
+                "An attached item is unavailable. Remove it or paste its contents into the prompt.",
+            );
+        }
+    }
+    if context
+        .pending_document_id()
+        .is_some_and(|id| !attachments.contains_key(&id.to_string()))
+    {
+        return Err(
+            "The attached document is unavailable. Remove it or paste its contents into the prompt.",
+        );
+    }
+    let mut attachments: Vec<_> = attachments.into_iter().collect();
+    attachments.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut attached = Vec::new();
+    for (name, attachment) in attachments {
+        if matches!(
+            attachment,
+            AIAgentAttachment::DriveObject { payload: None, .. }
+                | AIAgentAttachment::FilePathReference { .. }
+        ) {
+            return Err(
+                "Local Agent could not read this attachment. Remove it or paste its contents into the prompt.",
+            );
+        }
+        let label = name.trim_matches(['<', '>']);
+        query = query.replace(&name, label);
+        attached.push(serde_json::json!({ "reference": label, "content": attachment }));
+    }
+    let mut blocks = Vec::new();
+    for id in context.pending_context_block_ids() {
+        let Some(AIAgentContext::Block(block)) = context.transform_block_to_context(id, false)
+        else {
+            return Err(
+                "A selected terminal block is unavailable. Select the output again before sending.",
+            );
+        };
+        blocks.push(block);
+    }
+    blocks.sort_by_key(|block| block.index);
+    for block in blocks {
+        attached.push(serde_json::json!({
+            "command": block.command,
+            "exit_code": block.exit_code,
+            "output": block.output,
+        }));
+    }
+    if let Some(text) = context.pending_context_selected_text() {
+        attached.push(serde_json::json!({ "selected_terminal_text": text }));
+    }
+    if !attached.is_empty() {
+        query.push_str("\n\nAttached context:\n");
+        query.push_str(&serde_json::Value::Array(attached).to_string());
+    }
+    Ok(query)
+}
+
 /// Gets the object payload from CloudModel for the given UID and object type.
 /// Returns None if the object is not found.
 fn get_object_attachment_payload(

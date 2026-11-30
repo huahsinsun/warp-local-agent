@@ -659,8 +659,11 @@ pub struct PromptMetadata {
 }
 
 #[derive(Clone, Deserialize, PartialEq, Eq)]
-#[serde(transparent)]
-pub struct LocalAgentEnvironment(pub String);
+#[serde(untagged)]
+pub enum LocalAgentEnvironment {
+    Windows { path: String },
+    Wsl(String),
+}
 
 impl std::fmt::Debug for LocalAgentEnvironment {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

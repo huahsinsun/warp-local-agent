@@ -14035,6 +14035,15 @@ impl Workspace {
                 return;
             };
 
+            if source_conversation.driver().is_local_agent() {
+                WorkspaceToastStack::handle(ctx).update(ctx, |stack, ctx| {
+                    let toast = DismissibleToast::error(
+                        "Local Agent cannot fork a Pi session. Start a new conversation for parallel work.".to_owned(),
+                    );
+                    stack.add_ephemeral_toast(toast, window_id, ctx);
+                });
+                return;
+            }
             let source_server_token = source_conversation
                 .server_conversation_token()
                 .map(|t| t.as_str().to_string());

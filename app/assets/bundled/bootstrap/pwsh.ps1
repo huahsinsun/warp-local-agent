@@ -512,7 +512,6 @@ $null = New-Module -Name Warp-Module -ScriptBlock {
                     is_after_in_band_command = $true
                 }
             }
-            Warp-Send-JsonMessage $precmdMsg
         } else {
             # TODO(CORE-2678): Figure out resetting bindkeys here
 
@@ -635,8 +634,11 @@ $null = New-Module -Name Warp-Module -ScriptBlock {
                     kube_config = $kubeConfig
                 }
             }
-            Warp-Send-JsonMessage $precmdMsg
         }
+        if ($env:WARP_LOCAL_AGENT_PROMPT -eq '1') {
+            $precmdMsg.value.local_agent_environment = @{ path = [string]$env:PATH }
+        }
+        Warp-Send-JsonMessage $precmdMsg
     }
 
     $script:inBandCommandCount = 0

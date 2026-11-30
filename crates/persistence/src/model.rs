@@ -1241,8 +1241,16 @@ pub struct LocalAgentConversationData {
     pub binding: Option<String>,
     pub working_directory: Option<String>,
     pub pi_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_config: Option<LocalAgentModelConfig>,
     #[serde(default)]
     pub turns: HashMap<String, LocalAgentTurnOutcome>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct LocalAgentModelConfig {
+    pub endpoint: String,
+    pub model: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

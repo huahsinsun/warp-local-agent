@@ -178,6 +178,10 @@ pub struct Args {
     #[command(subcommand)]
     command: Option<Command>,
 
+    #[cfg(windows)]
+    #[arg(long, hide = true, requires = "urls")]
+    explorer_directory: Option<String>,
+
     #[clap(flatten)]
     args: AppArgs,
 }
@@ -457,6 +461,14 @@ impl Args {
 
     /// Extract the main Warp application args.
     pub fn into_app_args(self) -> AppArgs {
+        #[cfg(windows)]
+        if let Some(directory) = self.explorer_directory {
+            let mut args = self.args;
+            if let Some(url) = args.urls.first_mut() {
+                url.query_pairs_mut().append_pair("path", &directory);
+            }
+            return args;
+        }
         self.args
     }
 

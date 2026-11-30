@@ -18092,8 +18092,11 @@ impl TerminalView {
                             ctx,
                         ));
 
+                        let local_agent = BlocklistAIHistoryModel::as_ref(ctx)
+                            .conversation(&ai_metadata.conversation_id)
+                            .is_some_and(|conversation| conversation.driver().is_local_agent());
                         // Add fork option for conversation management
-                        if !cfg!(target_family = "wasm") {
+                        if !local_agent && !cfg!(target_family = "wasm") {
                             let fork_label = fork_label_for_query(
                                 &ai_metadata
                                     .ai_block_handle
@@ -18128,7 +18131,8 @@ impl TerminalView {
                         }
 
                         // We can't revert restored blocks since we don't restore the full diff
-                        if FeatureFlag::RevertToCheckpoints.is_enabled()
+                        if !local_agent
+                            && FeatureFlag::RevertToCheckpoints.is_enabled()
                             && !ai_metadata.ai_block_handle.as_ref(ctx).is_restored()
                         {
                             items.push(
@@ -26299,6 +26303,13 @@ impl TerminalView {
         conversation_id: AIConversationId,
         ctx: &mut ViewContext<Self>,
     ) {
+        if BlocklistAIHistoryModel::as_ref(ctx)
+            .conversation(&conversation_id)
+            .is_some_and(|conversation| conversation.driver().is_local_agent())
+        {
+            self.show_error_toast("Local Agent cannot rewind a Pi session. Start a new conversation to try a different approach.".to_owned(), ctx);
+            return;
+        }
         // First, cancel any in-progress conversation
         self.ai_controller.update(ctx, |controller, ctx| {
             controller.cancel_conversation_progress(

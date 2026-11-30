@@ -20,8 +20,12 @@ use warp_multi_agent_api::message::tool_call::Tool;
 use warp_multi_agent_api::response_event::stream_finished::{
     ConversationUsageMetadata, TokenUsage,
 };
+#[cfg(windows)]
+use warpui::WeakModelHandle;
 use warpui::{AppContext, Entity, EntityId, ModelContext, SingletonEntity};
 
+#[cfg(windows)]
+use super::BlocklistAIController;
 use super::RequestInput;
 use super::controller::response_stream::ResponseStreamId;
 use super::persistence::{PersistedAIInput, PersistedAIInputType};
@@ -267,6 +271,10 @@ pub struct BlocklistAIHistoryModel {
     /// Conversations may or may not be live in any open session. They will exist in this map if they
     /// have ever been loaded into memory.
     conversations_by_id: HashMap<AIConversationId, AIConversation>,
+
+    #[cfg(windows)]
+    pub(super) local_agent_owners:
+        HashMap<AIConversationId, (EntityId, WeakModelHandle<BlocklistAIController>)>,
 
     /// The active conversation ID for a given terminal surface.
     ///
@@ -2414,6 +2422,12 @@ impl BlocklistAIHistoryModel {
         terminal_surface_id: Option<EntityId>,
         ctx: &mut ModelContext<Self>,
     ) {
+        #[cfg(windows)]
+        let terminal_surface_id = terminal_surface_id.or_else(|| {
+            self.local_agent_owners
+                .get(&conversation_id)
+                .map(|(surface, _)| *surface)
+        });
         // Capture the run_id BEFORE the in-memory record is dropped so the
         // RemoveConversation event can carry it (event subscribers can no
         // longer look it up via `conversation()` after this function returns).
@@ -2447,6 +2461,8 @@ impl BlocklistAIHistoryModel {
 
         self.all_conversations_metadata.remove(&conversation_id);
         self.conversations_by_id.remove(&conversation_id);
+        #[cfg(windows)]
+        self.local_agent_owners.remove(&conversation_id);
         self.children_by_parent.remove(&conversation_id);
         self.children_by_parent.retain(|_, child_ids| {
             child_ids.retain(|child_id| *child_id != conversation_id);
@@ -3054,6 +3070,8 @@ impl BlocklistAIHistoryModel {
         self.live_conversation_ids_for_terminal_surface.clear();
         self.cleared_conversation_ids_for_terminal_surface.clear();
         self.conversations_by_id.clear();
+        #[cfg(windows)]
+        self.local_agent_owners.clear();
         self.active_conversation_for_terminal_surface.clear();
         self.ambient_agent_terminal_surface_ids.clear();
         self.conversation_transcript_viewer_terminal_surface_ids

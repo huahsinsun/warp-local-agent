@@ -14,19 +14,20 @@ use warp_multi_agent_api::client_action::{
 use warp_multi_agent_api::message::{AgentOutput, Message as MessageKind, UserQuery};
 use warp_multi_agent_api::response_event::{self, ClientActions};
 use warp_multi_agent_api::{ClientAction, Message, ResponseEvent, Task};
-use warpui::{ModelContext, SingletonEntity as _};
+use warpui::{AppContext, ModelContext, ModelHandle, SingletonEntity as _};
 
 use self::tool::PiToolCall;
 use super::external_harness::ExternalHarnessTurn;
+use super::input_context::local_agent_prompt;
 use super::{BlocklistAIController, BlocklistAIControllerEvent, RequestInput};
 use crate::ai::agent::conversation::{AIConversationId, ConversationStatus};
-use crate::ai::agent::{CancellationReason, RenderableAIError};
+use crate::ai::agent::{AIAgentAttachment, CancellationReason, RenderableAIError};
 use crate::ai::blocklist::{
     BlocklistAIHistoryModel, QueuedQuery, QueuedQueryId, QueuedQueryModel, QueuedQueryOrigin,
 };
 use crate::ai::llms::LLMId;
 use crate::ai::local_agent::{ExecutionBinding, ModelConfig, Pi, PiEvent, Problem, updates};
-use crate::persistence::model::LocalAgentTurnOutcome;
+use crate::persistence::model::{LocalAgentModelConfig, LocalAgentTurnOutcome};
 
 const HISTORY_COMMIT_TIMEOUT: Duration = Duration::from_secs(12);
 
@@ -69,14 +70,54 @@ impl TurnResult {
 }
 
 impl BlocklistAIController {
+    fn other_local_agent_owner(
+        id: AIConversationId,
+        ctx: &ModelContext<Self>,
+    ) -> Option<ModelHandle<Self>> {
+        let (_, owner) = BlocklistAIHistoryModel::as_ref(ctx)
+            .local_agent_owners
+            .get(&id)?;
+        owner
+            .upgrade(ctx)
+            .filter(|owner| owner.id() != ctx.model_id())
+    }
+
     pub(crate) fn bind_local_agent_conversation(
         &mut self,
         id: AIConversationId,
         ctx: &mut ModelContext<Self>,
-    ) {
+    ) -> bool {
         if self.local_agent_sessions.contains_key(&id) {
-            return;
+            return true;
         }
+        let session = if let Some(owner) = Self::other_local_agent_owner(id, ctx) {
+            let Some(session) = owner.update(ctx, |controller, _| {
+                match controller.local_agent_sessions.entry(id) {
+                    Entry::Occupied(entry) if entry.get().turn.is_none() => Some(entry.remove()),
+                    _ => None,
+                }
+            }) else {
+                return false;
+            };
+            session
+        } else {
+            self.create_local_agent_session(id, ctx)
+        };
+        self.local_agent_sessions.insert(id, session);
+        let owner = ctx.handle();
+        BlocklistAIHistoryModel::handle(ctx).update(ctx, |history, _| {
+            history
+                .local_agent_owners
+                .insert(id, (self.terminal_surface_id, owner));
+        });
+        true
+    }
+
+    fn create_local_agent_session(
+        &self,
+        id: AIConversationId,
+        ctx: &mut ModelContext<Self>,
+    ) -> LocalAgentSession {
         if let Some(conversation) = BlocklistAIHistoryModel::as_ref(ctx).conversation(&id)
             && conversation.driver().is_local_agent()
         {
@@ -88,9 +129,7 @@ impl BlocklistAIController {
             if let Ok(binding) = &binding {
                 updates::track(binding, ctx);
             }
-            self.local_agent_sessions
-                .insert(id, LocalAgentSession::new(binding));
-            return;
+            return LocalAgentSession::new(binding);
         }
         let binding = ExecutionBinding::capture(
             &self.terminal_model.lock(),
@@ -106,11 +145,80 @@ impl BlocklistAIController {
                 }
             }
         });
-        self.local_agent_sessions
-            .insert(id, LocalAgentSession::new(binding));
+        LocalAgentSession::new(binding)
     }
 
-    pub(super) fn send_local_agent_query(
+    pub(crate) fn prepare_local_agent_prompt(
+        &self,
+        query: String,
+        additional_attachments: HashMap<String, AIAgentAttachment>,
+        ctx: &AppContext,
+    ) -> Result<String, &'static str> {
+        local_agent_prompt(
+            query,
+            self.context_model.as_ref(ctx),
+            additional_attachments,
+            ctx,
+        )
+    }
+
+    pub(super) fn submit_local_agent_query(
+        &mut self,
+        query: String,
+        id: AIConversationId,
+        is_queued_prompt: bool,
+        additional_attachments: HashMap<String, AIAgentAttachment>,
+        ctx: &mut ModelContext<Self>,
+    ) -> bool {
+        if query.trim().is_empty() {
+            return false;
+        }
+        let query = if is_queued_prompt {
+            query
+        } else {
+            match self.prepare_local_agent_prompt(query, additional_attachments, ctx) {
+                Ok(prompt) => prompt,
+                Err(message) => {
+                    ctx.emit(BlocklistAIControllerEvent::LocalAgentInputRejected(message));
+                    return false;
+                }
+            }
+        };
+        self.submit_prepared_local_agent_query(query, id, is_queued_prompt, ctx)
+    }
+
+    pub(crate) fn submit_prepared_local_agent_query(
+        &mut self,
+        query: String,
+        id: AIConversationId,
+        is_queued_prompt: bool,
+        ctx: &mut ModelContext<Self>,
+    ) -> bool {
+        let sent = self.send_local_agent_query(query, id, is_queued_prompt, ctx);
+        if sent && !is_queued_prompt {
+            self.context_model
+                .update(ctx, |model, ctx| model.reset_context_to_default(ctx));
+        } else if !sent && !is_queued_prompt {
+            let history = BlocklistAIHistoryModel::as_ref(ctx);
+            let message = if history
+                .terminal_surface_id_for_conversation(&id)
+                .is_some_and(|surface| surface != self.terminal_surface_id)
+            {
+                "Reopen this conversation here to send a prompt from this pane."
+            } else if history
+                .conversation(&id)
+                .is_some_and(|conversation| conversation.status().is_in_progress())
+            {
+                "Wait for the active turn to finish before sending this prompt."
+            } else {
+                "Open a new Local Agent conversation to send this prompt."
+            };
+            ctx.emit(BlocklistAIControllerEvent::LocalAgentInputRejected(message));
+        }
+        sent
+    }
+
+    fn send_local_agent_query(
         &mut self,
         query: String,
         id: AIConversationId,
@@ -120,7 +228,8 @@ impl BlocklistAIController {
         if query.trim().is_empty() {
             return false;
         }
-        let Some(conversation) = BlocklistAIHistoryModel::as_ref(ctx).conversation(&id) else {
+        let history = BlocklistAIHistoryModel::as_ref(ctx);
+        let Some(conversation) = history.conversation(&id) else {
             return false;
         };
         let empty_conversation = conversation.exchange_count() == 0;
@@ -128,11 +237,19 @@ impl BlocklistAIController {
         let pi_session_id = conversation
             .local_agent_history()
             .and_then(|record| record.pi_session_id.clone());
+        let saved_model = conversation
+            .local_agent_history()
+            .and_then(|record| record.model_config.clone());
         if !self.local_agent_sessions.contains_key(&id) {
+            if history.terminal_surface_id_for_conversation(&id) != Some(self.terminal_surface_id) {
+                return false;
+            }
             if !conversation.driver().is_local_agent() && !empty_conversation {
                 return false;
             }
-            self.bind_local_agent_conversation(id, ctx);
+            if !self.bind_local_agent_conversation(id, ctx) {
+                return false;
+            }
         }
         let session = self
             .local_agent_sessions
@@ -149,7 +266,14 @@ impl BlocklistAIController {
         let environment = session.binding.as_ref().map(ExecutionBinding::environment);
         let config = match (&session.config, &environment) {
             (Some(config), _) => Ok(config.clone()),
-            (None, Ok(environment)) => ModelConfig::load(environment),
+            (None, Ok(environment)) => match saved_model {
+                Some(saved) => ModelConfig {
+                    endpoint: saved.endpoint,
+                    model: saved.model,
+                }
+                .validated(),
+                None => ModelConfig::load(environment),
+            },
             (None, Err(problem)) => Err((*problem).clone()),
         };
         if let Ok(config) = &config {
@@ -318,7 +442,8 @@ impl BlocklistAIController {
         ctx: &mut ModelContext<Self>,
     ) -> bool {
         let Some(session) = self.local_agent_sessions.get_mut(&id) else {
-            return false;
+            // A stale pane can receive selection and cancellation events after a handoff.
+            return Self::other_local_agent_owner(id, ctx).is_some();
         };
         Self::discard_local_agent_queue(id, ctx);
         if let Some(turn) = session.turn.as_mut()
@@ -342,19 +467,32 @@ impl BlocklistAIController {
         query_id: Option<QueuedQueryId>,
         ctx: &mut ModelContext<Self>,
     ) -> bool {
-        let Some(session) = self.local_agent_sessions.get(&id) else {
-            return false;
-        };
-        if session.turn.is_some() {
-            return true;
+        if let Some(session) = self.local_agent_sessions.get(&id) {
+            if session.turn.is_some() {
+                return true;
+            }
+        } else {
+            let history = BlocklistAIHistoryModel::as_ref(ctx);
+            if !history
+                .conversation(&id)
+                .is_some_and(|conversation| conversation.driver().is_local_agent())
+            {
+                return false;
+            }
         }
         let queue = QueuedQueryModel::as_ref(ctx);
         let row = match query_id {
             Some(query_id) => queue.ready_query(id, query_id),
             None => queue.ready_head(id),
         }
-        .filter(|row| !row.is_command() && row.shared_session_prompt().is_none())
-        .map(|row| (row.id(), row.text().to_owned()));
+        .filter(|row| !row.is_command() && row.shared_session_prompt().is_none());
+        if row.is_some_and(|row| !row.attachments().is_empty()) {
+            ctx.emit(BlocklistAIControllerEvent::LocalAgentInputRejected(
+                "This queued prompt has a file or image attachment. Edit it to use a path or pasted text before sending.",
+            ));
+            return true;
+        }
+        let row = row.map(|row| (row.id(), row.text().to_owned()));
         if let Some((row_id, text)) = row
             && self.send_local_agent_query(text, id, true, ctx)
         {
@@ -576,6 +714,17 @@ impl BlocklistAIController {
             if record.binding.is_none() {
                 return Err(Problem::OriginalEnvironmentUnavailable);
             }
+            if record.model_config.is_none() {
+                let config = self
+                    .local_agent_sessions
+                    .get(&id)
+                    .and_then(|session| session.config.as_ref())
+                    .ok_or(Problem::SettingsUnavailable)?;
+                record.model_config = Some(LocalAgentModelConfig {
+                    endpoint: config.endpoint.clone(),
+                    model: config.model.clone(),
+                });
+            }
             match record.pi_session_id.as_deref() {
                 Some(expected) if expected != session_id => {
                     return Err(Problem::SessionUnavailable);
@@ -648,3 +797,7 @@ fn client_actions(actions: impl IntoIterator<Item = Action>) -> ResponseEvent {
         })),
     }
 }
+
+#[cfg(test)]
+#[path = "local_agent_tests.rs"]
+mod tests;

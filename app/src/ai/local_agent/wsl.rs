@@ -66,6 +66,8 @@ pub(crate) struct WslPrompt {
     pub cwd: String,
     pub path: String,
     pub virtual_env: Option<String>,
+    #[serde(default)]
+    pub ssh_auth_sock: Option<String>,
 }
 
 impl WslPrompt {
@@ -75,8 +77,13 @@ impl WslPrompt {
         }
         let bytes = hex::decode(encoded).ok()?;
         let fields: Vec<_> = str::from_utf8(&bytes).ok()?.split('\0').collect();
-        let &[distro, user, uid, path, virtual_env, cwd] = fields.as_slice() else {
+        let &[distro, user, uid, path, virtual_env, ref rest @ ..] = fields.as_slice() else {
             return None;
+        };
+        let (ssh_auth_sock, cwd) = match rest {
+            [cwd] => (None, *cwd),
+            [socket, cwd] => ((!socket.is_empty()).then_some(*socket), *cwd),
+            _ => return None,
         };
         let cwd = cwd.strip_suffix('\n')?;
         if !identity_name(distro)
@@ -85,6 +92,7 @@ impl WslPrompt {
             || path.is_empty()
             || path.chars().any(char::is_control)
             || (!virtual_env.is_empty() && !absolute_path(virtual_env))
+            || ssh_auth_sock.is_some_and(|socket| socket.chars().any(char::is_control))
         {
             return None;
         }
@@ -95,6 +103,7 @@ impl WslPrompt {
             cwd: cwd.to_owned(),
             path: path.to_owned(),
             virtual_env: (!virtual_env.is_empty()).then(|| virtual_env.to_owned()),
+            ssh_auth_sock: ssh_auth_sock.map(str::to_owned),
         })
     }
 }
@@ -207,6 +216,7 @@ impl GuestProcessScope {
             &session.to_string(),
             model,
             if resume { "resume" } else { "new" },
+            prompt.ssh_auth_sock.as_deref().unwrap_or_default(),
         ]);
         Ok((command, scope))
     }

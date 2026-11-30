@@ -16,12 +16,14 @@ use crate::ai::local_agent::PiToolResult;
 pub(super) struct PiToolCall {
     id: String,
     tool: Tool,
+    write_content: Option<String>,
     partial_output: String,
     finished: bool,
 }
 
 impl PiToolCall {
     pub fn new(name: String, mut args: Value) -> Self {
+        let mut write_content = None;
         let tool = match (name.as_str(), args["path"].as_str()) {
             ("read", Some(path)) => Tool::ReadFiles(ReadFiles {
                 files: vec![ReadFilesFile {
@@ -35,6 +37,11 @@ impl PiToolCall {
                 if matches!(name.as_str(), "write" | "edit")
                     && let Some(args) = args.as_object_mut()
                 {
+                    if name == "write"
+                        && let Some(Value::String(content)) = args.remove("content")
+                    {
+                        write_content = Some(content);
+                    }
                     args.retain(|key, _| key == "path");
                 }
                 let args = serde_json_to_prost(args)
@@ -53,6 +60,7 @@ impl PiToolCall {
         Self {
             id: Uuid::new_v4().to_string(),
             tool,
+            write_content,
             partial_output: String::new(),
             finished: false,
         }
@@ -90,6 +98,11 @@ impl PiToolCall {
             if let Some(diff) = result.diff.filter(|diff| !diff.is_empty()) {
                 output.push_str("\n\n");
                 output.push_str(&diff);
+            } else if !result.is_error
+                && let Some(content) = self.write_content.take()
+            {
+                output.push_str("\n\nWritten content\n");
+                output.push_str(&content);
             }
             if let Tool::CallMcpTool(tool) = &self.tool
                 && matches!(tool.name.as_str(), "powershell" | "bash")
@@ -176,3 +189,7 @@ fn external_result(output: String, failed: bool) -> ToolResult {
         result: Some(result),
     })
 }
+
+#[cfg(test)]
+#[path = "tool_tests.rs"]
+mod tests;

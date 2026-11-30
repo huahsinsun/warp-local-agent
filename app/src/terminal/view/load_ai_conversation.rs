@@ -305,12 +305,14 @@ impl TerminalView {
 
                 match cloud_conversation {
                     CloudConversationData::Oz(conversation) => {
-                        me.restore_conversation_after_view_creation(
+                        if !me.restore_conversation_after_view_creation(
                             RestoredAIConversation::new(*conversation),
                             use_live_appearance,
                             entry_behavior,
                             ctx,
-                        );
+                        ) {
+                            return;
+                        }
                     }
                     CloudConversationData::CLIAgent(cli_conversation) => {
                         if FeatureFlag::AgentHarness.is_enabled() {
@@ -568,6 +570,33 @@ impl TerminalView {
         blocks_created
     }
 
+    #[cfg(windows)]
+    fn prepare_local_agent_restoration(
+        &mut self,
+        restored: RestoredAIConversation,
+        ctx: &mut ViewContext<Self>,
+    ) -> Option<RestoredAIConversation> {
+        let id = restored.ai_conversation.id();
+        let Some(live) = BlocklistAIHistoryModel::as_ref(ctx)
+            .conversation(&id)
+            .filter(|conversation| conversation.driver().is_local_agent())
+            .cloned()
+        else {
+            return Some(restored);
+        };
+        if !self.ai_controller.update(ctx, |controller, ctx| {
+            controller.bind_local_agent_conversation(id, ctx)
+        }) {
+            self.show_error_toast(
+                "This Local Agent is running in another pane. You can reopen it here after the turn finishes.".into(),
+                ctx,
+            );
+            return None;
+        }
+        // The disk snapshot may predate the last turn in the pane that handed off this session.
+        Some(RestoredAIConversation::new(live))
+    }
+
     /// Restore a conversation using the stored exchanges for said conversation.
     /// This is used for opening a historical conversation from the agent mode homepage, and
     /// when loading from a debug link.
@@ -578,7 +607,11 @@ impl TerminalView {
         use_live_appearance: bool,
         entry_behavior: RestoreConversationEntryBehavior,
         ctx: &mut ViewContext<Self>,
-    ) {
+    ) -> bool {
+        #[cfg(windows)]
+        let Some(restored) = self.prepare_local_agent_restoration(restored, ctx) else {
+            return false;
+        };
         let conversation_id = restored.ai_conversation.id();
         log::info!("Restoring conversation after view creation: {conversation_id}",);
 
@@ -631,6 +664,7 @@ impl TerminalView {
         log::info!(
             "Successfully restored {blocks_created} AI blocks for conversation: {conversation_id}"
         );
+        true
     }
 
     /// Restore AI conversations and create AI blocks from exchanges.
@@ -684,6 +718,11 @@ impl TerminalView {
                 return;
             }
         };
+        #[cfg(windows)]
+        let restored_conversations = restored_conversations
+            .into_iter()
+            .filter_map(|restored| self.prepare_local_agent_restoration(restored, ctx))
+            .collect::<Vec<_>>();
         if restored_conversations.is_empty() {
             return;
         }
@@ -794,10 +833,7 @@ impl TerminalView {
             && let Some(conversation_id) = active_conversation_id_to_restore
         {
             // Check if the conversation was successfully restored
-            let conversation_exists = BlocklistAIHistoryModel::handle(ctx)
-                .as_ref(ctx)
-                .conversation(&conversation_id)
-                .is_some();
+            let conversation_exists = conversation_ids.contains(&conversation_id);
 
             if conversation_exists {
                 log::info!("Restoring agent view for conversation: {conversation_id}");

@@ -207,6 +207,9 @@ pub enum BlocklistAIControllerEvent {
         prompt: String,
     },
 
+    #[cfg(windows)]
+    LocalAgentInputRejected(&'static str),
+
     /// Emitted when the export-to-file slash command is executed.
     ExportConversationToFile {
         filename: Option<String>,
@@ -782,6 +785,17 @@ impl BlocklistAIController {
         // all of which set the status; the status change is the one place that sees them all.
         let history_model = BlocklistAIHistoryModel::handle(ctx);
         ctx.subscribe_to_model(&history_model, |me, _, event, ctx| {
+            #[cfg(windows)]
+            if let BlocklistAIHistoryEvent::RemoveConversation {
+                conversation_id, ..
+            } = event
+                && me.local_agent_sessions.remove(conversation_id).is_some()
+            {
+                QueuedQueryModel::handle(ctx).update(ctx, |queue, ctx| {
+                    queue.clear_queue(*conversation_id, ctx);
+                });
+                return;
+            }
             let BlocklistAIHistoryEvent::UpdatedConversationStatus {
                 conversation_id,
                 terminal_surface_id,
@@ -1466,7 +1480,13 @@ impl BlocklistAIController {
         #[cfg(windows)]
         if crate::ai::local_agent::is_enabled() {
             let conversation_id = self.start_new_conversation_for_request(ctx).id();
-            self.send_local_agent_query(query, conversation_id, is_queued_prompt, ctx);
+            self.submit_local_agent_query(
+                query,
+                conversation_id,
+                is_queued_prompt,
+                additional_attachments,
+                ctx,
+            );
             return;
         }
 
@@ -1675,7 +1695,13 @@ impl BlocklistAIController {
             .is_some_and(|conversation| conversation.driver().is_local_agent());
         #[cfg(windows)]
         if is_local_agent || crate::ai::local_agent::is_enabled() {
-            return self.send_local_agent_query(query, conversation_id, is_queued_prompt, ctx);
+            return self.submit_local_agent_query(
+                query,
+                conversation_id,
+                is_queued_prompt,
+                additional_attachments,
+                ctx,
+            );
         }
         #[cfg(not(windows))]
         if is_local_agent {
