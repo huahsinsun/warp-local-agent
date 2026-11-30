@@ -74,6 +74,18 @@ impl BlocklistAIController {
         if self.local_agent_sessions.contains_key(&id) {
             return;
         }
+        if let Some(conversation) = BlocklistAIHistoryModel::as_ref(ctx).conversation(&id)
+            && conversation.driver().is_local_agent()
+        {
+            let binding = conversation
+                .local_agent_history()
+                .and_then(|record| record.binding.as_deref())
+                .and_then(|binding| serde_json::from_str(binding).ok())
+                .ok_or(Problem::OriginalEnvironmentUnavailable);
+            self.local_agent_sessions
+                .insert(id, LocalAgentSession::new(binding));
+            return;
+        }
         let binding = ExecutionBinding::capture(
             &self.terminal_model.lock(),
             self.active_session.as_ref(ctx),
@@ -111,19 +123,10 @@ impl BlocklistAIController {
             .local_agent_history()
             .and_then(|record| record.pi_session_id.clone());
         if !self.local_agent_sessions.contains_key(&id) {
-            if conversation.driver().is_local_agent() {
-                let binding = conversation
-                    .local_agent_history()
-                    .and_then(|record| record.binding.as_deref())
-                    .and_then(|binding| serde_json::from_str(binding).ok())
-                    .ok_or(Problem::OriginalEnvironmentUnavailable);
-                self.local_agent_sessions
-                    .insert(id, LocalAgentSession::new(binding));
-            } else if empty_conversation {
-                self.bind_local_agent_conversation(id, ctx);
-            } else {
+            if !conversation.driver().is_local_agent() && !empty_conversation {
                 return false;
             }
+            self.bind_local_agent_conversation(id, ctx);
         }
         let session = self
             .local_agent_sessions

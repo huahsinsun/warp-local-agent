@@ -209,7 +209,8 @@ impl Pi {
                 })
         }).await.unwrap_or_else(|_| Err(pi.incompatible()));
         if let Err(problem) = result {
-            return Err(if pi.terminate().await {
+            let confirmed = pi.terminate().await;
+            return Err(if confirmed || matches!(problem, Problem::WslUnavailable(_)) {
                 problem
             } else {
                 Problem::StopUnconfirmed

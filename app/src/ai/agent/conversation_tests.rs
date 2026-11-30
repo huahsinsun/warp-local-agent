@@ -101,6 +101,54 @@ fn local_history_marks_the_interrupted_turn_and_keeps_its_partial_answer() {
     assert_eq!(exchange.format_output_for_copy(None), "The first edit is on disk.");
 }
 
+#[test]
+fn local_history_labels_a_tool_whose_result_was_never_reported() {
+    use crate::ai::agent::{AIAgentActionResultType, CallMCPToolResult};
+
+    let data = serde_json::from_value(serde_json::json!({
+        "local_agent": {"turns": {"interrupted-request": "running"}}
+    }))
+    .unwrap();
+    let conversation = AIConversation::new_restored(
+        AIConversationId::new(),
+        vec![api::Task {
+            id: "root-task".to_owned(),
+            messages: vec![
+                user_query_message("user", "interrupted-request", "Append to the test file."),
+                api::Message {
+                    id: "write".to_owned(),
+                    task_id: "root-task".to_owned(),
+                    request_id: "interrupted-request".to_owned(),
+                    message: Some(api::message::Message::ToolCall(api::message::ToolCall {
+                        tool_call_id: "write-tool".to_owned(),
+                        tool: Some(api::message::tool_call::Tool::CallMcpTool(
+                            api::message::tool_call::CallMcpTool {
+                                name: "write".to_owned(),
+                                ..Default::default()
+                            },
+                        )),
+                    })),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }],
+        Some(data),
+    )
+    .unwrap();
+
+    let exchange = conversation.root_task_exchanges().next().unwrap();
+    let result = exchange.input.last().unwrap().action_result().unwrap();
+    let AIAgentActionResultType::CallMCPTool(CallMCPToolResult::Error(message)) = &result.result
+    else {
+        panic!("Expected an unknown tool result, got {:?}", result.result);
+    };
+    assert_eq!(
+        message,
+        "Pi stopped before reporting a result. The outcome is unknown."
+    );
+}
+
 fn conversation_data_with_billed_cost(
     total_billed_cost_in_cents: Option<f32>,
 ) -> AgentConversationData {
