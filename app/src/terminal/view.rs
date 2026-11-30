@@ -5637,6 +5637,12 @@ impl TerminalView {
         finish_reason: FinishReason,
         ctx: &mut ViewContext<Self>,
     ) {
+        if BlocklistAIHistoryModel::as_ref(ctx)
+            .conversation(&conversation_id)
+            .is_some_and(|conversation| conversation.driver().is_local_agent())
+        {
+            return;
+        }
         match finish_reason {
             FinishReason::Complete => {
                 let input_is_empty = self.input.as_ref(ctx).buffer_text(ctx).is_empty();

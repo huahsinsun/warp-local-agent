@@ -1,8 +1,12 @@
+mod stream_fixture;
+
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+pub use stream_fixture::test_windows_local_agent_stream_interruption;
 use sysinfo::{Pid, ProcessesToUpdate, System};
 use warp::integration_testing::agent_mode::{
     AGENT_STOP_BUTTON_POSITION_ID, ConversationTarget, assert_active_agent_cancelled,
@@ -118,7 +122,7 @@ pub fn test_windows_local_agent() -> Builder {
 // Runs against installed Pi on Windows. The shared CI runners do not supply that installation.
 pub fn test_windows_local_agent_development_tools() -> Builder {
     const PROMPT: &str = "Read app.txt, edit its first line, and run the project test.";
-    const REPLY: &str = "The edit is on disk and the PowerShell test exited with code 23.";
+    const REPLY: &str = "The edit is on disk, the locked file was protected, and the PowerShell test exited with code 23.";
     const COMMAND: &str = "Add-Content -LiteralPath 'fixture-invocations.txt' -Value 'test'; & './test.ps1'; exit $LASTEXITCODE";
     let mut server = mockito::Server::new();
     let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
@@ -150,24 +154,30 @@ pub fn test_windows_local_agent_development_tools() -> Builder {
                     3 if tool_message_contains(&request, "tested after")
                         && tool_message_contains(&request, "Command exited with code 23") =>
                     {
-                        sse_reply(REPLY)
+                        sse_tool("edit", json!({"path": "locked.txt", "edits": [{"oldText": "locked", "newText": "changed"}]}))
                     }
+                    4 if tool_message_contains(&request, "locked.txt") => sse_reply(REPLY),
                     _ => sse_reply("The requested tool result was missing from the model input."),
                 };
                 requests.push(request);
                 reply.into_bytes()
             }
         })
-        .expect(4)
+        .expect(5)
         .create();
 
-    local_agent_builder(format!("{}/private/v1", server.url()), |project| {
+    let locked_file = Arc::new(Mutex::new(None));
+    let file_lock = locked_file.clone();
+    local_agent_builder(format!("{}/private/v1", server.url()), move |project| {
         std::fs::write(project.join("app.txt"), "before\npreexisting edit\n").unwrap();
         std::fs::write(
             project.join("test.ps1"),
             "Write-Output \"$($PSVersionTable.PSEdition) tested $((Get-Content -LiteralPath 'app.txt')[0])\"\nexit 23\n",
         )
         .unwrap();
+        let path = project.join("locked.txt");
+        std::fs::write(&path, "locked\n").unwrap();
+        *file_lock.lock().unwrap() = Some(std::fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap());
     })
         .with_step(wait_until_bootstrapped_single_pane_for_tab(0))
         .with_step(execute_command_successfully("Set-Location -LiteralPath $env:WARP_LOCAL_AGENT_TEST_PROJECT"))
@@ -182,6 +192,7 @@ pub fn test_windows_local_agent_development_tools() -> Builder {
                 )
                 .add_named_assertion("The edit is on disk and the test ran once", move |_, _| {
                     let _keep_server_alive = &server;
+                    let _keep_exclusive_file_lock_alive = &locked_file;
                     let source = std::fs::read_to_string(fixture_project().join("app.txt"));
                     let invocations = std::fs::read_to_string(fixture_project().join("fixture-invocations.txt"));
                     if mock.matched()
@@ -213,6 +224,12 @@ pub fn test_windows_local_agent_development_tools() -> Builder {
                     assert_any_exchange_action_result(|result| {
                         let text = result.to_string();
                         text.contains("tested after") && text.contains("Exit code 23")
+                    }),
+                )
+                .add_named_assertion(
+                    "The operating system's refused file edit reaches the transcript",
+                    assert_any_exchange_action_result(|result| {
+                        result.is_failed() && result.to_string().contains("locked.txt")
                     }),
                 ),
         )
@@ -267,13 +284,13 @@ pub fn test_windows_local_agent_stop_clears_queue() -> Builder {
     .with_step(execute_command_successfully(
         "Set-Location -LiteralPath $env:WARP_LOCAL_AGENT_TEST_PROJECT",
     ))
-    .with_step(new_step_with_default_assertions("Open a separate PowerShell tab").with_keystrokes(&["cmdorctrl-t"]))
+    .with_step(new_step_with_default_assertions("Open a separate PowerShell tab").with_keystrokes(&["ctrl-shift-T"]))
     .with_step(wait_until_bootstrapped_single_pane_for_tab(1))
     .with_step(execute_long_running_command_for_pane(1, 0, concat!(
         "$PID | Set-Content -LiteralPath (Join-Path $env:WARP_LOCAL_AGENT_TEST_PROJECT 'manual-shell.pid'); ",
         "Write-Output 'Manual terminal is running'; Start-Sleep -Seconds 120",
     )))
-    .with_step(new_step_with_default_assertions("Return to the project's PowerShell tab").with_keystrokes(&["cmdorctrl-1"]))
+    .with_step(new_step_with_default_assertions("Return to the project's PowerShell tab").with_keystrokes(&["ctrl-1"]))
     .with_step(
         new_step_with_default_assertions("Start the project test with a real child process")
             .with_typed_characters(&[RUN])
@@ -416,13 +433,18 @@ fn sse_reply(reply: &str) -> String {
 }
 
 fn sse_tool(name: &str, args: Value) -> String {
+    let (prefix, suffix) = sse_tool_parts(name, args);
+    format!("{}{prefix}{suffix}", sse_chunk(json!({"role": "assistant"}), None))
+}
+
+fn sse_tool_parts(name: &str, args: Value) -> (String, String) {
     let args = args.to_string();
     let (first, rest) = args.split_at(args.floor_char_boundary(args.len() / 2));
-    format!(
-        "{}{}{}{}data: [DONE]\n\n",
-        sse_chunk(json!({"role": "assistant"}), None),
-        sse_chunk(json!({"tool_calls": [{"index": 0, "id": format!("call_{name}"), "type": "function", "function": {"name": name, "arguments": first}}]}), None),
+    let prefix = sse_chunk(json!({"tool_calls": [{"index": 0, "id": format!("call_{name}"), "type": "function", "function": {"name": name, "arguments": first}}]}), None);
+    let suffix = format!(
+        "{}{}data: [DONE]\n\n",
         sse_chunk(json!({"tool_calls": [{"index": 0, "function": {"arguments": rest}}]}), None),
         sse_chunk(json!({}), Some("tool_calls")),
-    )
+    );
+    (prefix, suffix)
 }

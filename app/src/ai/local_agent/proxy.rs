@@ -8,9 +8,10 @@ use axum::http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use axum::{Router, routing};
-use futures::TryStreamExt as _;
+use futures::{StreamExt as _, TryStreamExt as _};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 use url::Url;
 use uuid::Uuid;
 
@@ -23,6 +24,7 @@ pub(super) struct ModelProxy {
     pub base_url: String,
     pub token: String,
     failure: Arc<Mutex<Option<Problem>>>,
+    cancellation: CancellationToken,
     server: JoinHandle<()>,
 }
 
@@ -53,6 +55,7 @@ impl ModelProxy {
         let proxy_authorization = HeaderValue::from_str(&format!("Bearer {token}"))
             .map_err(|_| Problem::EndpointUnavailable)?;
         let failure = Arc::new(Mutex::new(None));
+        let cancellation = CancellationToken::new();
         let router = Router::new()
             .route(CHAT_COMPLETIONS_ROUTE, routing::post(forward))
             .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
@@ -62,6 +65,7 @@ impl ModelProxy {
                 authorization,
                 proxy_authorization,
                 failure: failure.clone(),
+                cancellation: cancellation.clone(),
             });
         let server = tokio::spawn(async move {
             let _ = axum::serve(listener, router).await;
@@ -70,8 +74,13 @@ impl ModelProxy {
             base_url,
             token,
             failure,
+            cancellation,
             server,
         })
+    }
+
+    pub fn cancel(&self) {
+        self.cancellation.cancel();
     }
 
     pub fn take_failure(&self) -> Option<Problem> {
@@ -84,6 +93,7 @@ impl ModelProxy {
 
 impl Drop for ModelProxy {
     fn drop(&mut self) {
+        self.cancel();
         self.server.abort();
     }
 }
@@ -95,6 +105,7 @@ struct ProxyState {
     authorization: Option<HeaderValue>,
     proxy_authorization: HeaderValue,
     failure: Arc<Mutex<Option<Problem>>>,
+    cancellation: CancellationToken,
 }
 
 impl ProxyState {
@@ -119,7 +130,12 @@ async fn forward(State(state): State<ProxyState>, headers: HeaderMap, body: Byte
     if let Some(authorization) = &state.authorization {
         request = request.header(AUTHORIZATION, authorization.clone());
     }
-    let response = match request.send().await {
+    let response = tokio::select! {
+        biased;
+        _ = state.cancellation.cancelled() => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        response = request.send() => response,
+    };
+    let response = match response {
         Ok(response) => response,
         Err(_) => {
             state.record_failure(Problem::EndpointUnavailable);
@@ -147,10 +163,13 @@ async fn forward(State(state): State<ProxyState>, headers: HeaderMap, body: Byte
         return StatusCode::BAD_REQUEST.into_response();
     }
 
-    let stream = response.bytes_stream().map_err(move |_| {
-        state.record_failure(Problem::EndpointUnavailable);
-        std::io::Error::other("model stream interrupted")
-    });
+    let stream = response
+        .bytes_stream()
+        .take_until(state.cancellation.clone().cancelled_owned())
+        .map_err(move |_| {
+            state.record_failure(Problem::EndpointUnavailable);
+            std::io::Error::other("model stream interrupted")
+        });
     (
         [(CONTENT_TYPE, "text/event-stream")],
         Body::from_stream(stream),

@@ -332,6 +332,7 @@ impl QueuedPromptsPanelView {
     pub fn enter_sends_queued_prompt(&self, ctx: &AppContext) -> bool {
         self.should_render(ctx)
             && self.can_send_prompt
+            && !self.waiting_for_local_agent(ctx)
             && self.host_editor.as_ref(ctx).is_empty(ctx)
             && !CLIAgentSessionsModel::as_ref(ctx).is_input_open(self.terminal_view_id)
     }
@@ -431,6 +432,7 @@ impl QueuedPromptsPanelView {
             .cli_subagent_controller
             .as_ref(ctx)
             .is_agent_in_control();
+        let waiting_for_local_agent = self.waiting_for_local_agent(ctx);
         for (query_id, origin, ready) in &rows {
             let Some(send_now_button) = self
                 .row_states
@@ -444,12 +446,15 @@ impl QueuedPromptsPanelView {
                 *origin == QueuedQueryOrigin::InitialCloudMode || cloud_setup_in_progress;
             let disabled = disabled_for_pending_lrc
                 || disabled_for_cloud_setup
+                || waiting_for_local_agent
                 || !self.can_send_prompt
                 || !ready;
             let tooltip = if disabled_for_pending_lrc {
                 SEND_NOW_PENDING_LRC_TOOLTIP
             } else if disabled_for_cloud_setup {
                 SEND_NOW_DURING_CLOUD_SETUP_TOOLTIP
+            } else if waiting_for_local_agent {
+                "The current Local Agent turn is running"
             } else if !self.can_send_prompt {
                 SEND_NOW_AS_READ_ONLY_VIEWER_TOOLTIP
             } else if !ready {
@@ -504,6 +509,11 @@ impl QueuedPromptsPanelView {
             if let Some(conv_id) = new_active {
                 self.seed_row_states_for(conv_id, ctx);
             }
+            ctx.notify();
+        } else if matches!(event, BlocklistAIHistoryEvent::UpdatedConversationStatus { .. })
+            && new_active.is_some_and(|id| self.is_local_agent(id, ctx))
+        {
+            self.update_send_now_availability(ctx);
             ctx.notify();
         }
     }
@@ -701,7 +711,10 @@ impl QueuedPromptsPanelView {
 
     /// Visibility predicate used by the host to decide whether to render the panel.
     pub fn should_render(&self, ctx: &AppContext) -> bool {
-        if !FeatureFlag::QueueSlashCommand.is_enabled() {
+        let Some(conv_id) = self.active_conversation_id else {
+            return false;
+        };
+        if !FeatureFlag::QueueSlashCommand.is_enabled() && !self.is_local_agent(conv_id, ctx) {
             return false;
         }
         if self
@@ -711,10 +724,18 @@ impl QueuedPromptsPanelView {
         {
             return false;
         }
-        let Some(conv_id) = self.active_conversation_id else {
-            return false;
-        };
         QueuedQueryModel::as_ref(ctx).has_queue(conv_id)
+    }
+
+    fn waiting_for_local_agent(&self, ctx: &AppContext) -> bool {
+        self.active_conversation_id
+            .and_then(|id| BlocklistAIHistoryModel::as_ref(ctx).conversation(&id))
+            .is_some_and(|conversation| conversation.driver().is_local_agent() && conversation.status().is_in_progress())
+    }
+
+    fn is_local_agent(&self, id: AIConversationId, ctx: &AppContext) -> bool {
+        BlocklistAIHistoryModel::as_ref(ctx).conversation(&id)
+            .is_some_and(|conversation| conversation.driver().is_local_agent())
     }
 }
 

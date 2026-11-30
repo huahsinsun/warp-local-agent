@@ -552,8 +552,9 @@ impl JobGuard {
         // Signal 0 only checks that the group exists.
         // SAFETY: `killpg` has no memory-safety preconditions.
         let alive = !self.group_is_gone(unsafe { libc::killpg(self.process_group, 0) });
+        // Query failures leave the job's liveness unverified.
         #[cfg(windows)]
-        let alive = self.job.active_processes().is_ok_and(|count| count > 0);
+        let alive = self.job.active_processes().unwrap_or(1) > 0;
         if !alive {
             self.ended.store(true, Ordering::Release);
         }

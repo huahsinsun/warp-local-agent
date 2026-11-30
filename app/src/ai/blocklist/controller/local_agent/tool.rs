@@ -6,7 +6,8 @@ use warp_multi_agent_api::message::tool_call::{CallMcpTool, ReadFiles, Tool};
 use warp_multi_agent_api::message::tool_call_result::Result as ToolResult;
 use warp_multi_agent_api::message::{ToolCall, ToolCallResult};
 use warp_multi_agent_api::{
-    CallMcpToolResult, FileContent, ReadFilesResult, call_mcp_tool_result, read_files_result,
+    CallMcpToolResult, FileContent, FileContentLineRange, ReadFilesResult, call_mcp_tool_result,
+    read_files_result,
 };
 
 use crate::ai::agent::api::serde_json_to_prost;
@@ -25,7 +26,7 @@ impl PiToolCall {
             ("read", Some(path)) => Tool::ReadFiles(ReadFiles {
                 files: vec![ReadFilesFile {
                     name: path.to_owned(),
-                    ..Default::default()
+                    line_ranges: read_range(&args).into_iter().collect(),
                 }],
             }),
             _ => {
@@ -68,6 +69,10 @@ impl PiToolCall {
         if !self.finished && !output.is_empty() {
             self.partial_output = output;
         }
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.finished
     }
 
     pub fn finish(&mut self, result: Option<PiToolResult>) -> Option<ToolCallResult> {
@@ -114,7 +119,7 @@ impl PiToolCall {
             )
         };
         let result = match &self.tool {
-            Tool::ReadFiles(read) => read_result(&read.files[0].name, output, failed),
+            Tool::ReadFiles(read) => read_result(&read.files[0], output, failed),
             _ => external_result(output, failed),
         };
         Some(ToolCallResult {
@@ -125,15 +130,25 @@ impl PiToolCall {
     }
 }
 
-fn read_result(path: &str, output: String, failed: bool) -> ToolResult {
+fn read_range(args: &Value) -> Option<FileContentLineRange> {
+    let limit = args["limit"].as_u64()?;
+    let start = args["offset"].as_u64().unwrap_or(1).max(1);
+    let end = start.saturating_add(limit.saturating_sub(1));
+    Some(FileContentLineRange {
+        start: u32::try_from(start).ok()?,
+        end: u32::try_from(end).ok()?,
+    })
+}
+
+fn read_result(file: &ReadFilesFile, output: String, failed: bool) -> ToolResult {
     let result = if failed {
         read_files_result::Result::Error(read_files_result::Error { message: output })
     } else {
         read_files_result::Result::TextFilesSuccess(read_files_result::TextFilesSuccess {
             files: vec![FileContent {
-                file_path: path.to_owned(),
+                file_path: file.name.clone(),
                 content: output,
-                line_range: None,
+                line_range: file.line_ranges.first().copied(),
             }],
             failed_reads: Vec::new(),
         })

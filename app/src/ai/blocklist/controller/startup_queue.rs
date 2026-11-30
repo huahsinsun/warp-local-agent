@@ -219,6 +219,10 @@ impl BlocklistAIController {
         query_id: Option<QueuedQueryId>,
         ctx: &mut ModelContext<Self>,
     ) {
+        #[cfg(windows)]
+        if self.dispatch_local_agent_queued_prompt(conversation_id, query_id, ctx) {
+            return;
+        }
         if self.rejects_shared_session_prompts(ctx) {
             return;
         }

@@ -14,7 +14,7 @@ use crate::ai::agent::todos::AIAgentTodoList;
 use crate::ai::agent::{
     AIAgentActionResultType, AIAgentActionType, AIAgentExchange, AIAgentInput,
     AIAgentOutputMessageType, AIAgentOutputStatus, AIAgentTextSection, FileEdit,
-    FinishedAIAgentOutput, ReadFilesRequest, TodoOperation,
+    FinishedAIAgentOutput, ReadFilesRequest, RenderableAIError, TodoOperation,
 };
 use crate::ai::blocklist::QueuedQueryModel;
 use crate::ai::llms::{LLMId, LLMPreferences};
@@ -187,6 +187,52 @@ pub fn assert_active_agent_cancelled() -> AssertionCallback {
                     conversation.status()
                 )),
                 Err(outcome) => outcome,
+            }
+        })
+    })
+}
+
+pub fn assert_active_agent_error_contains(expected: &'static str) -> AssertionCallback {
+    Box::new(move |app, window_id| {
+        let terminal_view = terminal_view(app, window_id, 0, 0);
+        BlocklistAIHistoryModel::handle(app).update(app, |history_model, _| {
+            let conversation = match get_conversation(ConversationTarget::Active, terminal_view.id(), history_model) {
+                Ok(conversation) => conversation,
+                Err(outcome) => return outcome,
+            };
+            let last = conversation.root_task_exchanges().last();
+            match last.map(|exchange| &exchange.output_status) {
+                Some(AIAgentOutputStatus::Finished { finished_output: FinishedAIAgentOutput::Error {
+                    error: RenderableAIError::AgentStreamFailure { error_message }, ..
+                }}) if error_message.contains(expected) => AssertionOutcome::Success,
+                actual => AssertionOutcome::failure(format!("Expected an agent error containing {expected:?}, found {actual:?}")),
+            }
+        })
+    })
+}
+
+pub fn assert_streaming_agent_text(expected: &'static str) -> AssertionCallback {
+    Box::new(move |app, window_id| {
+        let terminal_view = terminal_view(app, window_id, 0, 0);
+        BlocklistAIHistoryModel::handle(app).update(app, |history_model, _| {
+            let conversation = match get_conversation(ConversationTarget::Active, terminal_view.id(), history_model) {
+                Ok(conversation) => conversation,
+                Err(outcome) => return outcome,
+            };
+            let streaming_text = conversation.root_task_exchanges().last()
+                .and_then(|exchange| match &exchange.output_status {
+                    AIAgentOutputStatus::Streaming { output } => output.as_ref(),
+                    AIAgentOutputStatus::Finished { .. } => None,
+                })
+                .is_some_and(|output| {
+                    output.get().all_text().flat_map(|text| &text.sections).any(|section| {
+                        matches!(section, AIAgentTextSection::PlainText { text } if text.text().contains(expected))
+                    })
+                });
+            if streaming_text {
+                AssertionOutcome::Success
+            } else {
+                AssertionOutcome::failure(format!("Waiting for streamed assistant text {expected:?}"))
             }
         })
     })
