@@ -11,7 +11,7 @@ $env:WARP_DATA_PROFILE = [Guid]::NewGuid().ToString('N')
 & .\target\debug\warp-oss.exe
 ```
 
-`WARP_DATA_PROFILE` creates a fresh development profile. Use the same value to check relaunch behavior with saved settings and sessions.
+`WARP_DATA_PROFILE` gives this development build a fresh set of data files. Use the same value to check relaunch behavior with saved settings and sessions.
 
 Accountless mode opens a terminal on first launch. Shell commands and their subprocesses use the host's network normally. Warp service connections are disabled inside the desktop app.
 
@@ -21,3 +21,5 @@ Run the GUI regressions directly on Windows with PowerShell and LLVM's `libclang
 cargo run --locked -p integration --bin integration -- test_accountless_terminal_with_reachable_server
 cargo run --locked -p integration --bin integration -- test_accountless_terminal_with_unreachable_server
 ```
+
+Cargo places the Windows runtime files under `target\debug`. If you copy `integration.exe` to another directory, preserve the relative locations of `conpty.dll`, `dxcompiler.dll`, `dxil.dll`, and `x64\OpenConsole.exe`. ARM64 builds use `arm64\OpenConsole.exe`.
