@@ -1,12 +1,14 @@
 use warpui::elements::{ChildView, Container, Flex, MouseStateHandle, ParentElement as _, Text};
 use warpui::ui_components::button::ButtonVariant;
 use warpui::ui_components::components::{UiComponent, UiComponentStyles};
+use warpui::ui_components::switch::SwitchStateHandle;
 use warpui::{
     AppContext, Element, Entity, SingletonEntity as _, TypedActionView, View, ViewContext,
     ViewHandle,
 };
 
-use super::WarpAgentPageView;
+use super::{WarpAgentPageAction, WarpAgentPageView};
+use crate::ai::local_agent::updates;
 use crate::ai::local_agent::{CredentialChange, ModelConfig, ModelEnvironment};
 use crate::appearance::{Appearance, AppearanceEvent};
 use crate::editor::{EditorView, SingleLineEditorOptions, TextOptions};
@@ -14,6 +16,130 @@ use crate::settings_view::editor_text_colors;
 use crate::settings_view::settings_page::{
     CONTENT_FONT_SIZE, LocalOnlyIconState, SettingsWidget, ToggleState, render_body_item,
 };
+
+#[derive(Default)]
+pub(super) struct PiAutomaticUpdatesWidget {
+    switch: SwitchStateHandle,
+}
+
+impl SettingsWidget for PiAutomaticUpdatesWidget {
+    type View = WarpAgentPageView;
+
+    fn search_terms(&self) -> &str {
+        "local agent pi automatic self update updates"
+    }
+
+    fn render(&self, _: &Self::View, appearance: &Appearance, _: &AppContext) -> Box<dyn Element> {
+        let toggle = appearance.ui_builder().switch(self.switch.clone())
+            .check(updates::automatic_enabled()).build()
+            .on_click(|ctx, _, _| ctx.dispatch_typed_action(WarpAgentPageAction::ToggleAutomaticPiUpdates))
+            .finish();
+        render_body_item::<WarpAgentPageAction>(
+            "Automatically update Pi".into(), None, LocalOnlyIconState::Hidden,
+            ToggleState::Enabled, appearance, toggle,
+            Some("Check used execution environments for Pi updates when their installations are idle.".to_owned()),
+        )
+    }
+}
+
+pub(super) struct PiUpdateWidget {
+    row: ViewHandle<PiUpdateRow>,
+    is_wsl: bool,
+}
+
+impl PiUpdateWidget {
+    pub(super) fn new(environment: ModelEnvironment, ctx: &mut ViewContext<WarpAgentPageView>) -> Self {
+        Self {
+            is_wsl: matches!(environment, ModelEnvironment::Wsl { .. }),
+            row: ctx.add_typed_action_view(|ctx| PiUpdateRow::new(environment, ctx)),
+        }
+    }
+}
+
+impl SettingsWidget for PiUpdateWidget {
+    type View = WarpAgentPageView;
+
+    fn search_terms(&self) -> &str {
+        if self.is_wsl {
+            "local agent WSL Linux Pi update retry status version"
+        } else {
+            "local agent Windows PowerShell Pi update retry status version"
+        }
+    }
+
+    fn render(&self, _: &Self::View, _: &Appearance, _: &AppContext) -> Box<dyn Element> {
+        ChildView::new(&self.row).finish()
+    }
+}
+
+struct PiUpdateRow {
+    environment: ModelEnvironment,
+    retry: MouseStateHandle,
+    checking: bool,
+    status: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PiUpdateAction {
+    Check,
+}
+
+impl PiUpdateRow {
+    fn new(environment: ModelEnvironment, ctx: &mut ViewContext<Self>) -> Self {
+        ctx.spawn_stream_local(updates::changes(), |row, (), ctx| {
+            row.status = None;
+            ctx.notify();
+        }, |_, _| {});
+        Self { environment, retry: MouseStateHandle::default(), checking: false, status: None }
+    }
+}
+
+impl Entity for PiUpdateRow {
+    type Event = ();
+}
+
+impl TypedActionView for PiUpdateRow {
+    type Action = PiUpdateAction;
+
+    fn handle_action(&mut self, action: &Self::Action, ctx: &mut ViewContext<Self>) {
+        match action {
+            PiUpdateAction::Check if !self.checking => {
+                self.checking = true;
+                self.status = None;
+                ctx.spawn(updates::retry(self.environment.clone()), |row, status, ctx| {
+                    row.checking = false;
+                    row.status = Some(status);
+                    ctx.notify();
+                });
+                ctx.notify();
+            }
+            PiUpdateAction::Check => (),
+        }
+    }
+}
+
+impl View for PiUpdateRow {
+    fn ui_name() -> &'static str {
+        "LocalPiUpdateRow"
+    }
+
+    fn render(&self, ctx: &AppContext) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(ctx);
+        let button = appearance.ui_builder().button(ButtonVariant::Secondary, self.retry.clone())
+            .with_text_label("Check for Pi updates".to_owned());
+        let button = if self.checking { button.disabled() } else { button };
+        let button = button.build().on_click(|ctx, _, _| ctx.dispatch_typed_action(PiUpdateAction::Check)).finish();
+        let status = if self.checking {
+            "Checking and verifying Pi…".to_owned()
+        } else {
+            self.status.clone().unwrap_or_else(|| updates::status(&self.environment))
+        };
+        render_body_item::<PiUpdateAction>(
+            format!("Pi updates for {}", self.environment.label()), None, LocalOnlyIconState::Hidden,
+            ToggleState::Enabled, appearance, button, Some(status),
+        )
+    }
+}
 
 pub(super) struct LocalModelWidget {
     form: ViewHandle<LocalModelForm>,

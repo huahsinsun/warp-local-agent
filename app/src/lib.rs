@@ -2007,6 +2007,11 @@ pub(crate) fn initialize_app(
         AppearanceManager::as_ref(ctx).set_app_icon(ctx);
     }
 
+    #[cfg(windows)]
+    if launch_mode.is_gui() {
+        ai::local_agent::updates::initialize(ctx);
+    }
+
     #[cfg(feature = "local_tty")]
     terminal::available_shells::register(ctx);
 

@@ -142,6 +142,16 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
     context: &ContextPredicate,
     builder: fn(SettingsAction) -> T,
 ) {
+    #[cfg(windows)]
+    ToggleSettingActionPair::add_toggle_setting_action_pairs_as_bindings(
+        vec![ToggleSettingActionPair::new(
+            "automatic Pi updates",
+            builder(SettingsAction::WarpAgent(WarpAgentPageAction::ToggleAutomaticPiUpdates)),
+            context,
+            flags::AUTOMATIC_PI_UPDATES,
+        ).with_enabled(crate::ai::local_agent::is_enabled)],
+        app,
+    );
     ToggleSettingActionPair::add_toggle_setting_action_pairs_as_bindings(
         vec![
             ToggleSettingActionPair::new(
@@ -2292,13 +2302,13 @@ impl WarpAgentPageView {
     fn build_page(ctx: &mut ViewContext<Self>) -> PageType<Self> {
         #[cfg(windows)]
         if crate::ai::local_agent::is_enabled() {
-            use crate::ai::local_agent::ModelEnvironment;
+            use crate::ai::local_agent::{ModelEnvironment, updates};
 
             let wsl = crate::workspace::ActiveSession::as_ref(ctx)
                 .session(ctx.window_id())
                 .and_then(|session| ModelEnvironment::from_wsl_session(&session, ctx));
-            let widgets = std::iter::once(ModelEnvironment::Windows)
-                .chain(wsl)
+            let mut widgets: Vec<_> = std::iter::once(ModelEnvironment::Windows)
+                .chain(wsl.clone())
                 .map(|environment| {
                     Box::new(local_agent_settings::LocalModelWidget::new(
                         environment,
@@ -2306,6 +2316,16 @@ impl WarpAgentPageView {
                     )) as Box<dyn SettingsWidget<View = Self>>
                 })
                 .collect();
+            widgets.push(Box::new(local_agent_settings::PiAutomaticUpdatesWidget::default()));
+            let mut environments = updates::environments();
+            for environment in std::iter::once(ModelEnvironment::Windows).chain(wsl) {
+                if !environments.contains(&environment) {
+                    environments.push(environment);
+                }
+            }
+            for environment in environments {
+                widgets.push(Box::new(local_agent_settings::PiUpdateWidget::new(environment, ctx)));
+            }
             return PageType::new_uncategorized(widgets, Some(PageTitle::new("Local Agent")));
         }
         let ai_settings = AISettings::as_ref(ctx);
@@ -2562,6 +2582,8 @@ impl Entity for WarpAgentPageView {
 #[derive(Debug, Clone, PartialEq)]
 pub enum WarpAgentPageAction {
     OpenUrl(String),
+    #[cfg(windows)]
+    ToggleAutomaticPiUpdates,
     SetVoiceInputToggleKey(VoiceInputToggleKey),
     SetVoiceInputLanguage(String),
     ToggleGlobalAI,
@@ -2625,6 +2647,20 @@ impl TypedActionView for WarpAgentPageView {
 
     fn handle_action(&mut self, action: &Self::Action, ctx: &mut ViewContext<Self>) {
         match action {
+            #[cfg(windows)]
+            WarpAgentPageAction::ToggleAutomaticPiUpdates => {
+                if crate::ai::local_agent::updates::toggle_automatic().is_err() {
+                    let window = ctx.window_id();
+                    crate::ToastStack::handle(ctx).update(ctx, |stack, ctx| {
+                        stack.add_ephemeral_toast(
+                            crate::view_components::DismissibleToast::error("Could not save the Pi update preference.".to_owned()),
+                            window,
+                            ctx,
+                        );
+                    });
+                }
+                ctx.notify();
+            }
             WarpAgentPageAction::OpenUrl(url) => {
                 ctx.open_url(url.as_str());
             }

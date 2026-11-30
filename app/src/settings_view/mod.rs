@@ -497,6 +497,8 @@ impl DisplayCount {
 }
 
 pub mod flags {
+    #[cfg(windows)]
+    pub const AUTOMATIC_PI_UPDATES: &str = "AutomaticPiUpdates";
     // The following are context flags to determine if the enable or disable binding is shown.
     pub const COPY_ON_SELECT_CONTEXT_FLAG: &str = "Copy_On_Select";
 

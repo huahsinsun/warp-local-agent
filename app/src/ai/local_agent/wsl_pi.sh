@@ -8,6 +8,14 @@ test_root=$6
 shift 6
 
 fail() {
+    if [ "$mode" = update ]; then
+        case "$1" in
+            busy) printf '{"status":"busy"}\n' ;;
+            missing|incompatible|source) printf '{"status":"unsupported"}\n' ;;
+            *) printf '{"status":"unavailable"}\n' ;;
+        esac
+        exit 1
+    fi
     printf 'warp-local-agent:%s\n' "$1"
     exit 1
 }
@@ -41,20 +49,26 @@ if [ "$mode" = stop ]; then
     exit 0
 fi
 
-cwd=$1
-path=$2
-venv=$3
-shell=$4
-session=$5
-model=$6
-cd -P -- "$cwd" && [ "$PWD" = "$cwd" ] || fail directory
-
-export PATH="$path" SHELL="$shell" PI_OFFLINE=1 NO_PROXY=127.0.0.1
-unset NODE_OPTIONS NODE_USE_ENV_PROXY HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
-if [ -n "$venv" ]; then
-    export VIRTUAL_ENV="$venv"
+if [ "$mode" = update ]; then
+    search_path=$1
+    source_lines=$2
+    cd / || fail directory
 else
-    unset VIRTUAL_ENV
+    cwd=$1
+    search_path=$2
+    venv=$3
+    shell=$4
+    session=$5
+    model=$6
+    cd -P -- "$cwd" && [ "$PWD" = "$cwd" ] || fail directory
+
+    export PATH="$search_path" SHELL="$shell" PI_OFFLINE=1 NO_PROXY=127.0.0.1
+    unset NODE_OPTIONS NODE_USE_ENV_PROXY HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+    if [ -n "$venv" ]; then
+        export VIRTUAL_ENV="$venv"
+    else
+        unset VIRTUAL_ENV
+    fi
 fi
 
 native_path() {
@@ -75,11 +89,16 @@ linux_node() {
     node=$(native_path "$1") && [ "$(magic "$node")" = 7f454c46 ]
 }
 
-shell_target=$(native_path "$shell") && [ "$(magic "$shell_target")" = 7f454c46 ] || fail identity
+if [ "$mode" != update ]; then
+    shell_target=$(native_path "$shell") && [ "$(magic "$shell_target")" = 7f454c46 ] || fail identity
+fi
 
-remaining=$PATH:
+remaining=$search_path:
 pi=
 node=
+managed_install=
+managed_entry=
+managed_runtime=
 while [ -n "$remaining" ]; do
     prefix=${remaining%%:*}
     remaining=${remaining#*:}
@@ -90,7 +109,7 @@ while [ -n "$remaining" ]; do
         23212f*)
             case "$candidate" in
                 */node_modules/@earendil-works/pi-coding-agent/*)
-                    linux_node "$(command -v node)" || fail incompatible
+                    linux_node "$(PATH="$search_path" command -v node)" || fail incompatible
                     pi=$candidate
                     ;;
                 */bin/pi)
@@ -103,11 +122,16 @@ while [ -n "$remaining" ]; do
                         */node_modules/@earendil-works/pi-coding-agent/*) ;;
                         *) fail incompatible ;;
                     esac
-                    managed_node=${XDG_DATA_HOME:-"$home/.local/share"}/pi-node/current/bin/node
+                    node_data=${XDG_DATA_HOME:-"$home/.local/share"}
+                    if [ "$mode" = update ]; then node_data=$home/.local/share; fi
+                    managed_node=$node_data/pi-node/current/bin/node
                     if [ ! -x "$managed_node" ]; then
-                        managed_node=$(command -v node)
+                        managed_node=$(PATH="$search_path" command -v node)
                     fi
                     linux_node "$managed_node" || fail incompatible
+                    managed_install=$(/usr/bin/readlink -f -- "$install") || fail incompatible
+                    managed_entry=$entry
+                    managed_runtime=$node
                     node=
                     pi=$candidate
                     ;;
@@ -127,6 +151,46 @@ case "$(/usr/bin/findmnt -n -o FSTYPE -T "$root")" in
     ext[234]|xfs|btrfs|tmpfs|overlay) ;;
     *) fail profile ;;
 esac
+if [ -n "$managed_install" ]; then
+    locks=$root/pi-update-locks
+    if [ ! -e "$locks" ]; then
+        /usr/bin/mkdir -- "$locks" || [ -d "$locks" ] || fail profile
+    fi
+    private_dir "$locks" || fail profile
+    key=$(printf '%s' "$managed_install" | /usr/bin/sha256sum)
+    lock=$locks/${key%% *}
+    [ ! -L "$lock" ] || fail profile
+    exec 8>> "$lock"
+    if [ "$mode" = update ]; then
+        /usr/bin/flock -nx 8 || fail busy
+    else
+        /usr/bin/flock -ns 8 || fail updating
+    fi
+fi
+
+if [ "$mode" = update ]; then
+    [ -n "$managed_install" ] || fail source
+    bindir=${managed_runtime%/*}
+    npm=$(native_path "$bindir/npm") || fail source
+    case "$npm" in
+        "${bindir%/*}"/lib/node_modules/npm/bin/npm-cli.js|/usr/share/nodejs/npm/bin/npm-cli.js) ;;
+        *) fail source ;;
+    esac
+    if [ ! -e "$root/profiles" ]; then
+        /usr/bin/mkdir -- "$root/profiles" || [ -d "$root/profiles" ] || fail profile
+    fi
+    private_dir "$root/profiles" || fail profile
+    profile=$root/profiles/$unit
+    /usr/bin/mkdir -- "$profile" || fail profile
+    trap '/usr/bin/rm -rf -- "$profile"' EXIT
+    trap 'exit 1' HUP INT TERM
+    /usr/bin/head -n "$source_lines" > "$profile/pi_maintenance.cjs" || fail profile
+    cd -- "$profile" || fail profile
+    /usr/bin/env -i PATH="$bindir:/usr/bin:/bin" "$managed_runtime" "$profile/pi_maintenance.cjs" \
+        managed "$managed_install" "$managed_entry" "$npm" <&0
+    exit $?
+fi
+
 for dir in "$root/profiles" "$root/sessions" "$root/sessions/$session"; do
     if [ ! -e "$dir" ]; then
         /usr/bin/mkdir -- "$dir" || [ -d "$dir" ] || fail profile

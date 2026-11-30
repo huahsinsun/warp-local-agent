@@ -1,5 +1,6 @@
 use std::env;
 use std::ffi::OsStr;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -14,6 +15,7 @@ use tokio::time;
 use version_compare::Cmp;
 
 use super::proxy::ModelProxy;
+use super::updates;
 use super::wsl::GuestProcessScope;
 use super::{ExecutionBinding, ModelConfig, Problem};
 
@@ -34,6 +36,7 @@ pub(crate) struct Pi {
     proxy: ModelProxy,
     _profile: Option<TempDir>,
     request_number: u64,
+    _install_lease: File,
 }
 
 impl Pi {
@@ -43,6 +46,7 @@ impl Pi {
         config: ModelConfig,
         authorization: Option<HeaderValue>,
     ) -> Result<Self, Problem> {
+        let install_lease = updates::panel_lease(&binding)?;
         let proxy = ModelProxy::start(&config, authorization).await?;
         let models = json!({
             "providers": {
@@ -63,7 +67,8 @@ impl Pi {
         let (mut command, profile, guest_scope) = match &binding {
             ExecutionBinding::Windows { cwd, path } => {
                 let (command, profile) =
-                    WindowsPi::prepare(cwd, path, &session, &config.model, &models).await?;
+                    WindowsPi::prepare(cwd, path, &session, &config.model, &models)
+                        .await.map_err(|problem| updates::launch_error(&binding, problem))?;
                 (command, Some(profile), None)
             }
             ExecutionBinding::Wsl(binding) => {
@@ -92,6 +97,7 @@ impl Pi {
             proxy,
             _profile: profile,
             request_number: 0,
+            _install_lease: install_lease,
         };
         let result = time::timeout(RPC_TIMEOUT, async {
             if let ExecutionBinding::Wsl(binding) = &binding
@@ -103,13 +109,21 @@ impl Pi {
             }
             pi.initialize(&config.model)
                 .await
-                .map_err(|_| pi.incompatible())
+                .map_err(|_| pi.incompatible())?;
+            if updates::needs_recovery_check(&binding) {
+                let entries = pi.call("get_entries", json!({})).await.map_err(|_| pi.incompatible())?;
+                if !entries["entries"].is_array() {
+                    return Err(pi.incompatible());
+                }
+                pi.call("abort", json!({})).await.map_err(|_| pi.incompatible())?;
+            }
+            Ok(())
         })
         .await
         .unwrap_or_else(|_| Err(pi.incompatible()));
         if let Err(problem) = result {
             pi.stop().await;
-            return Err(problem);
+            return Err(updates::launch_error(&binding, problem));
         }
         Ok(pi)
     }
@@ -293,9 +307,10 @@ fn existing_session(directory: &Path) -> Result<Option<PathBuf>, Problem> {
     Ok(session)
 }
 
-struct WindowsPi {
+pub(super) struct WindowsPi {
     executable: PathBuf,
     entrypoint: Option<PathBuf>,
+    npm_prefix: Option<PathBuf>,
 }
 
 impl WindowsPi {
@@ -346,13 +361,14 @@ impl WindowsPi {
         Ok((command, profile))
     }
 
-    fn find(path: &str) -> Result<Self, Problem> {
+    pub(super) fn find(path: &str) -> Result<Self, Problem> {
         for prefix in env::split_paths(path).filter(|path| path.is_absolute()) {
             let exe = prefix.join("pi.exe");
             if exe.is_file() {
                 return Ok(Self {
                     executable: exe,
                     entrypoint: None,
+                    npm_prefix: None,
                 });
             }
             if prefix.join("pi.cmd").is_file() {
@@ -384,9 +400,14 @@ impl WindowsPi {
             .map(|path| path.join("node.exe"))
             .find(|path| path.is_file())?;
         Some(Self {
-            executable,
+            executable: dunce::canonicalize(executable).ok()?,
             entrypoint: Some(entrypoint),
+            npm_prefix: dunce::canonicalize(prefix).ok(),
         })
+    }
+
+    pub(super) fn update_install(&self) -> Option<(&Path, &Path, &Path)> {
+        Some((&self.executable, self.entrypoint.as_deref()?, self.npm_prefix.as_deref()?))
     }
 
     async fn verify_version(&self, path: &str, profile: &Path) -> Result<(), Problem> {

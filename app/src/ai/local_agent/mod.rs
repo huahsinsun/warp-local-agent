@@ -1,6 +1,7 @@
 mod config;
 mod pi;
 mod proxy;
+pub(crate) mod updates;
 mod wsl;
 
 use std::borrow::Cow;
@@ -61,10 +62,12 @@ impl ExecutionBinding {
                 .as_ref()
                 .filter(|path| wsl::absolute_path(path))
                 .ok_or_else(|| Problem::WslPromptUnavailable(distro.to_owned()))?;
-            return Ok(Self::Wsl(WslBinding {
+            let binding = Self::Wsl(WslBinding {
                 prompt: prompt.clone(),
                 shell: path.clone(),
-            }));
+            });
+            updates::track(&binding, ctx);
+            return Ok(binding);
         }
         if !shell.is_local()
             || shell.is_wsl()
@@ -92,7 +95,9 @@ impl ExecutionBinding {
             .filter(|path| !path.is_empty())
             .ok_or(Problem::UnsupportedSession)?
             .clone();
-        Ok(Self::Windows { cwd, path })
+        let binding = Self::Windows { cwd, path };
+        updates::track(&binding, ctx);
+        Ok(binding)
     }
 
     pub fn cwd(&self) -> Cow<'_, str> {
@@ -196,6 +201,10 @@ pub(crate) enum Problem {
         "Update Pi for Windows to a version with the required RPC support, then send the prompt again to recheck."
     )]
     PiIncompatible,
+    #[error("Warp is checking or updating Pi in {0}. Retry when the check finishes.")]
+    PiUpdateInProgress(String),
+    #[error("{0}")]
+    PiUpdateRecovery(String),
     #[error(
         "Pi stopped before completing the turn. Check any files the turn may have changed before retrying."
     )]

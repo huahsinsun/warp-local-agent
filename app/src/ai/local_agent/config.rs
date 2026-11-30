@@ -12,7 +12,7 @@ use warpui_extras::secure_storage::{self, AppContextExt as _};
 use super::{Problem, local_wsl_distro};
 use crate::terminal::model::session::Session;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum ModelEnvironment {
     Windows,
     Wsl { distro: String, user: String },
@@ -33,7 +33,7 @@ impl ModelEnvironment {
         }
     }
 
-    fn name(&self) -> String {
+    pub(super) fn name(&self) -> String {
         match self {
             Self::Windows => "windows".to_owned(),
             Self::Wsl { distro, user } => {

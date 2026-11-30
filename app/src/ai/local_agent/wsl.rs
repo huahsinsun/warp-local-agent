@@ -19,6 +19,25 @@ static GUEST_SCRIPT: LazyLock<String> =
     LazyLock::new(|| include_str!("wsl_pi.sh").replace("\r\n", "\n"));
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
+pub(super) async fn running_distro(distro: &str) -> bool {
+    let Some(wsl) = wsl_path().filter(|path| path.is_absolute()) else { return false };
+    let mut command = Command::new(wsl);
+    let result = time::timeout(STOP_TIMEOUT, command.args(["--list", "--running", "--quiet"])
+        .kill_on_drop(true).output()).await;
+    let Ok(Ok(output)) = result else { return false };
+    if !output.status.success() {
+        return false;
+    }
+    let stdout = if output.stdout.contains(&0) {
+        let units: Vec<_> = output.stdout.chunks_exact(2)
+            .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]])).collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    stdout.trim_start_matches('\u{feff}').lines().any(|line| line.trim() == distro)
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct WslBinding {
     pub prompt: WslPrompt,
@@ -88,6 +107,36 @@ pub(super) struct GuestProcessScope {
 }
 
 impl GuestProcessScope {
+    pub fn maintenance(distro: &str, user: &str, uid: u32, path: &str, lines: &str) -> Result<(Command, Self), Problem> {
+        if !identity_name(distro) || !identity_name(user) {
+            return Err(Problem::WslUnavailable(distro.to_owned()));
+        }
+        let wsl = wsl_path().filter(|path| path.is_absolute())
+            .ok_or_else(|| Problem::WslUnavailable(distro.to_owned()))?;
+        let scope = Self {
+            wsl,
+            distro: distro.to_owned(),
+            user: user.to_owned(),
+            uid,
+            unit: format!("warp-local-agent-update-{}.scope", Uuid::new_v4().simple()),
+            test_root: test_root(),
+            stopped: false,
+        };
+        let mut command = scope.wsl_command(true);
+        command.env_clear().env("WSLENV", "");
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            command.env("SystemRoot", root);
+        }
+        command.args([
+            "/usr/bin/systemd-run", "--user", "--scope", "--quiet", "--collect",
+            "--expand-environment=no", "--property=RuntimeMaxSec=220s",
+            "--property=TimeoutStopSec=2s", "--unit", &scope.unit, "--",
+        ]);
+        scope.guest_script(&mut command, "update");
+        command.args([path, lines]);
+        Ok((command, scope))
+    }
+
     pub fn launch(
         binding: &WslBinding,
         session: &str,
@@ -182,6 +231,7 @@ impl GuestProcessScope {
             }
             "warp-local-agent:missing" => Problem::WslPiMissing(self.distro.clone()),
             "warp-local-agent:incompatible" => self.incompatible(),
+            "warp-local-agent:updating" => Problem::PiUpdateInProgress(format!("WSL ({})", self.distro)),
             "warp-local-agent:profile" => Problem::SettingsUnavailable,
             "warp-local-agent:session" => Problem::SessionUnavailable,
             _ => self.unavailable(),
@@ -193,6 +243,14 @@ impl GuestProcessScope {
             .await
             .is_ok_and(|result| result.is_ok_and(|status| status.success()));
         self.stopped
+    }
+
+    pub async fn stop_maintenance(&mut self) {
+        if running_distro(&self.distro).await {
+            self.stop().await;
+        } else {
+            self.stopped = true;
+        }
     }
 
     fn stop_command(&self, kill_on_drop: bool) -> Command {
