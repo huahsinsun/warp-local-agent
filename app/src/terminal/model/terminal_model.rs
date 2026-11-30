@@ -1715,7 +1715,9 @@ impl TerminalModel {
         {
             return None;
         }
-        let environment = self.local_agent_prompt.as_ref()
+        let environment = self
+            .local_agent_prompt
+            .as_ref()
             .filter(|(id, block_id, _)| *id == session && block_id == block.id())
             .map(|(_, _, environment)| environment);
         Some((block.metadata(), environment))
@@ -2507,7 +2509,8 @@ impl TerminalModel {
         #[cfg(windows)]
         if crate::ai::local_agent::is_enabled() {
             self.local_agent_prompt = session_id.and_then(|id| {
-                let environment = crate::ai::local_agent::WslPrompt::decode(&local_agent_environment?.0)?;
+                let environment =
+                    crate::ai::local_agent::WslPrompt::decode(&local_agent_environment?.0)?;
                 Some((id.into(), self.active_block_id().clone(), environment))
             });
         }

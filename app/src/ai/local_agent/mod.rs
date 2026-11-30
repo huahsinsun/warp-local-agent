@@ -11,19 +11,25 @@ pub(crate) use pi::{Pi, PiEvent};
 use serde::{Deserialize, Serialize};
 use warp_core::channel::ChannelState;
 use warpui::{AppContext, SingletonEntity as _};
-pub(crate) use wsl::WslPrompt;
 use wsl::WslBinding;
+pub(crate) use wsl::WslPrompt;
 
-use crate::terminal::model::session::Session;
+use crate::terminal::ShellLaunchData;
 use crate::terminal::model::session::active_session::ActiveSession;
-use crate::terminal::model::terminal_model::TerminalModel;
+use crate::terminal::model::session::{Session, SessionInfo};
+use crate::terminal::model::terminal_model::{SubshellInitializationInfo, TerminalModel};
 use crate::terminal::shell::ShellType;
 use crate::terminal::warpify::settings::{WSL_IGNORE_REGEX, WSL_SUBSHELL_REGEX};
 use crate::terminal::wsl::WslInfo;
-use crate::terminal::ShellLaunchData;
 
 pub(crate) fn is_enabled() -> bool {
     ChannelState::is_accountless()
+}
+
+pub(crate) fn capture_wsl_prompts(session: &SessionInfo) -> bool {
+    is_enabled()
+        && session.shell.shell_type() != ShellType::PowerShell
+        && has_wsl_lineage(session.launch_data.as_ref(), session.subshell_info.as_ref())
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -42,15 +48,23 @@ impl ExecutionBinding {
         if is_ssh_session(&shell) {
             return Err(Problem::SshSession);
         }
-        let (metadata, wsl_prompt) = model.idle_local_agent_prompt(shell.id())
+        let (metadata, wsl_prompt) = model
+            .idle_local_agent_prompt(shell.id())
             .ok_or(Problem::ShellNotReady)?;
         if let Some(distro) = local_wsl_distro(&shell, ctx) {
-            let prompt = wsl_prompt.filter(|prompt| prompt.distro == distro && prompt.user == shell.user())
+            let prompt = wsl_prompt
+                .filter(|prompt| prompt.distro == distro && prompt.user == shell.user())
                 .ok_or_else(|| Problem::WslPromptUnavailable(distro.to_owned()))?;
-            let path = shell.shell().shell_path().as_ref()
+            let path = shell
+                .shell()
+                .shell_path()
+                .as_ref()
                 .filter(|path| wsl::absolute_path(path))
                 .ok_or_else(|| Problem::WslPromptUnavailable(distro.to_owned()))?;
-            return Ok(Self::Wsl(WslBinding { prompt: prompt.clone(), shell: path.clone() }));
+            return Ok(Self::Wsl(WslBinding {
+                prompt: prompt.clone(),
+                shell: path.clone(),
+            }));
         }
         if !shell.is_local()
             || shell.is_wsl()
@@ -101,26 +115,47 @@ impl ExecutionBinding {
 
 fn is_ssh_session(session: &Session) -> bool {
     session.is_ssh_wrapper_session()
-        || session.subshell_info().as_ref().is_some_and(|info| info.ssh_connection_info.is_some())
+        || session
+            .subshell_info()
+            .as_ref()
+            .is_some_and(|info| info.ssh_connection_info.is_some())
+}
+
+fn has_wsl_lineage(
+    launch: Option<&ShellLaunchData>,
+    subshell: Option<&SubshellInitializationInfo>,
+) -> bool {
+    match subshell {
+        None => matches!(launch, Some(ShellLaunchData::WSL { .. })),
+        Some(info) => {
+            let command = info.spawning_command.trim();
+            info.ssh_connection_info.is_none()
+                && WSL_SUBSHELL_REGEX.is_match(command)
+                && !WSL_IGNORE_REGEX.is_match(command)
+        }
+    }
 }
 
 fn local_wsl_distro<'a>(session: &'a Session, ctx: &AppContext) -> Option<&'a str> {
     if is_ssh_session(session)
-        || !matches!(session.shell().shell_type(), ShellType::Bash | ShellType::Zsh | ShellType::Fish)
+        || !matches!(
+            session.shell().shell_type(),
+            ShellType::Bash | ShellType::Zsh | ShellType::Fish
+        )
     {
         return None;
     }
     let distro = session.wsl_distro_name()?;
-    let from_wsl = match session.subshell_info() {
-        None => matches!(session.launch_data(), Some(ShellLaunchData::WSL { distro: launched }) if launched == distro),
-        Some(info) => {
-            let command = info.spawning_command.trim();
-            WSL_SUBSHELL_REGEX.is_match(command) && !WSL_IGNORE_REGEX.is_match(command)
-        }
-    };
+    if !has_wsl_lineage(session.launch_data(), session.subshell_info().as_ref())
+        || matches!(session.launch_data(), Some(ShellLaunchData::WSL { distro: launched }) if launched != distro)
+    {
+        return None;
+    }
     let registered = ctx.has_singleton_model::<WslInfo>()
-        && WslInfo::as_ref(ctx).distributions().any(|distribution| distribution.name == distro);
-    (from_wsl && registered).then_some(distro)
+        && WslInfo::as_ref(ctx)
+            .distributions()
+            .any(|distribution| distribution.name == distro);
+    registered.then_some(distro)
 }
 
 #[derive(Clone, Debug, thiserror::Error)]
@@ -131,15 +166,23 @@ pub(crate) enum Problem {
     ShellNotReady,
     #[error("This is an SSH session. Open Local Agent from a local Windows or WSL terminal.")]
     SshSession,
-    #[error("Warp could not identify the current Linux user and working directory in WSL ({0}). Open Local Agent from a ready local prompt.")]
+    #[error(
+        "Warp could not identify the current Linux user and working directory in WSL ({0}). Open Local Agent from a ready local prompt."
+    )]
     WslPromptUnavailable(String),
     #[error("The original working directory in WSL ({0}) is unavailable.")]
     WslWorkingDirectoryUnavailable(String),
-    #[error("Warp could not start a local process as the original user in WSL ({0}). Check that the distribution and its systemd user manager are available.")]
+    #[error(
+        "Warp could not start a local process as the original user in WSL ({0}). Check that the distribution and its systemd user manager are available."
+    )]
     WslUnavailable(String),
-    #[error("Install Linux Pi on this terminal's PATH in WSL ({0}), then send the prompt again to recheck.")]
+    #[error(
+        "Install Linux Pi on this terminal's PATH in WSL ({0}), then send the prompt again to recheck."
+    )]
     WslPiMissing(String),
-    #[error("Update Linux Pi in WSL ({0}) to a version with the required RPC support, then send the prompt again to recheck.")]
+    #[error(
+        "Update Linux Pi in WSL ({0}) to a version with the required RPC support, then send the prompt again to recheck."
+    )]
     WslPiIncompatible(String),
     #[error("The original PowerShell working directory is unavailable.")]
     WorkingDirectoryUnavailable,

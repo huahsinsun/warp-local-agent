@@ -50,8 +50,16 @@ pub fn assert_exchange_text(
     exchange_index: usize,
     assertion: impl Fn(&str) -> bool + 'static + Clone,
 ) -> AssertionCallback {
+    assert_exchange_text_in_tab(0, exchange_index, assertion)
+}
+
+pub fn assert_exchange_text_in_tab(
+    tab_index: usize,
+    exchange_index: usize,
+    assertion: impl Fn(&str) -> bool + 'static + Clone,
+) -> AssertionCallback {
     Box::new(move |app, window_id| {
-        let terminal_view = terminal_view(app, window_id, 0, 0);
+        let terminal_view = terminal_view(app, window_id, tab_index, 0);
         BlocklistAIHistoryModel::handle(app).update(app, |history_model, _| {
             exchange_succeeds_with_expected_output(
                 Some(Box::new(assertion.clone())),

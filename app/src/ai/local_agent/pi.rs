@@ -81,8 +81,11 @@ impl Pi {
                 (command, None, None, Some(scope))
             }
         };
-        let launch_error = || guest_scope.as_ref()
-            .map_or(Problem::PiIncompatible, GuestProcessScope::unavailable);
+        let launch_error = || {
+            guest_scope
+                .as_ref()
+                .map_or(Problem::PiIncompatible, GuestProcessScope::unavailable)
+        };
         let (mut child, job) = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -106,7 +109,9 @@ impl Pi {
             if let ExecutionBinding::Wsl(binding) = &binding
                 && let Some(scope) = &pi.guest_scope
             {
-                scope.prepare(&binding.shell, &models, &mut pi.input, &mut pi.output).await?;
+                scope
+                    .prepare(&binding.shell, &models, &mut pi.input, &mut pi.output)
+                    .await?;
             }
             pi.initialize(&config.model, expected_session_id.as_deref())
                 .await
@@ -127,7 +132,9 @@ impl Pi {
     }
 
     fn incompatible(&self) -> Problem {
-        self.guest_scope.as_ref().map_or(Problem::PiIncompatible, GuestProcessScope::incompatible)
+        self.guest_scope
+            .as_ref()
+            .map_or(Problem::PiIncompatible, GuestProcessScope::incompatible)
     }
 
     async fn initialize(&mut self, model: &str, expected_session_id: Option<&str>) -> Result<(), Problem> {
@@ -440,5 +447,8 @@ impl WindowsPi {
 }
 
 pub(super) fn compatible_version(version: &str) -> bool {
-    matches!(version_compare::compare(version.trim(), "1.6.0"), Ok(Cmp::Eq | Cmp::Gt))
+    matches!(
+        version_compare::compare(version.trim(), "1.6.0"),
+        Ok(Cmp::Eq | Cmp::Gt)
+    )
 }

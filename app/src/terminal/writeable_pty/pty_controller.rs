@@ -339,10 +339,7 @@ impl<T: EventLoopSender> PtyController<T> {
 
         let bootstrap = bootstrap::script_for_shell(shell_type, &crate::ASSETS);
         #[cfg(windows)]
-        let bootstrap = if crate::ai::local_agent::is_enabled()
-            && pending_session_info.wsl_name.is_some()
-            && shell_type != ShellType::PowerShell
-        {
+        let bootstrap = if crate::ai::local_agent::capture_wsl_prompts(pending_session_info) {
             Cow::Owned(
                 str::from_utf8(&bootstrap)
                     .expect("bootstrap script is UTF-8")

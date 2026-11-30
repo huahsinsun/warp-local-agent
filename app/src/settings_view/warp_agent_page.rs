@@ -2297,15 +2297,16 @@ impl WarpAgentPageView {
             let wsl = crate::workspace::ActiveSession::as_ref(ctx)
                 .session(ctx.window_id())
                 .and_then(|session| ModelEnvironment::from_wsl_session(&session, ctx));
-            let widgets = std::iter::once(ModelEnvironment::Windows).chain(wsl)
+            let widgets = std::iter::once(ModelEnvironment::Windows)
+                .chain(wsl)
                 .map(|environment| {
-                    Box::new(local_agent_settings::LocalModelWidget::new(environment, ctx))
-                        as Box<dyn SettingsWidget<View = Self>>
-                }).collect();
-            return PageType::new_uncategorized(
-                widgets,
-                Some(PageTitle::new("Local Agent")),
-            );
+                    Box::new(local_agent_settings::LocalModelWidget::new(
+                        environment,
+                        ctx,
+                    )) as Box<dyn SettingsWidget<View = Self>>
+                })
+                .collect();
+            return PageType::new_uncategorized(widgets, Some(PageTitle::new("Local Agent")));
         }
         let ai_settings = AISettings::as_ref(ctx);
 

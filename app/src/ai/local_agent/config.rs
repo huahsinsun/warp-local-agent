@@ -165,7 +165,11 @@ impl ModelConfig {
             .transpose()
     }
 
-    pub fn has_credential(&self, environment: &ModelEnvironment, ctx: &AppContext) -> Result<bool, Problem> {
+    pub fn has_credential(
+        &self,
+        environment: &ModelEnvironment,
+        ctx: &AppContext,
+    ) -> Result<bool, Problem> {
         Ok(read_credential(ctx.secure_storage(), &self.storage_key(environment))?.is_some())
     }
 
