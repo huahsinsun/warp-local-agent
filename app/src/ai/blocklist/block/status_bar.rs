@@ -880,29 +880,27 @@ impl BlocklistAIStatusBar {
                 model_in_use_name,
                 summarization_start_time: self.summarization_start_time,
                 auto_execute_button: (!model.request_type(app).is_passive_code_diff()
-                    && !conversation.driver().is_local_agent()).then_some(
-                    AutoExecuteButtonProps {
-                        button_handle: &self.state_handles.autoexecute_button,
-                        keystroke: self.autoexecute_keystroke.as_ref(),
-                        is_active: model
-                            .conversation(app)
-                            .map(|c| c.autoexecute_any_action())
-                            .unwrap_or(false),
-                        is_locked: is_in_cloud_context(&terminal_model),
-                    },
-                ),
+                    && !conversation.driver().is_local_agent())
+                .then_some(AutoExecuteButtonProps {
+                    button_handle: &self.state_handles.autoexecute_button,
+                    keystroke: self.autoexecute_keystroke.as_ref(),
+                    is_active: model
+                        .conversation(app)
+                        .map(|c| c.autoexecute_any_action())
+                        .unwrap_or(false),
+                    is_locked: is_in_cloud_context(&terminal_model),
+                }),
                 queue_next_prompt_button: (FeatureFlag::QueueSlashCommand.is_enabled()
-                    && !conversation.driver().is_local_agent()).then_some(
-                    ButtonProps {
-                        button_handle: &self.state_handles.queue_next_prompt_button,
-                        keystroke: self.queue_next_prompt_keystroke.as_ref(),
-                        is_active: QueuedQueryModel::as_ref(app).is_queue_next_prompt_enabled(
-                            conversation.id(),
-                            active_block,
-                            app,
-                        ),
-                    },
-                ),
+                    && !conversation.driver().is_local_agent())
+                .then_some(ButtonProps {
+                    button_handle: &self.state_handles.queue_next_prompt_button,
+                    keystroke: self.queue_next_prompt_keystroke.as_ref(),
+                    is_active: QueuedQueryModel::as_ref(app).is_queue_next_prompt_enabled(
+                        conversation.id(),
+                        active_block,
+                        app,
+                    ),
+                }),
                 stop_button: Some(ButtonProps {
                     button_handle: &self.state_handles.stop_button,
                     keystroke: self.stop_keystroke.as_ref(),

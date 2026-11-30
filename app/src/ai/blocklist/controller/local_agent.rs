@@ -20,7 +20,9 @@ use super::external_harness::ExternalHarnessTurn;
 use super::{BlocklistAIController, BlocklistAIControllerEvent, RequestInput};
 use crate::ai::agent::conversation::{AIConversationId, ConversationStatus};
 use crate::ai::agent::{CancellationReason, RenderableAIError};
-use crate::ai::blocklist::{BlocklistAIHistoryModel, QueuedQuery, QueuedQueryId, QueuedQueryModel, QueuedQueryOrigin};
+use crate::ai::blocklist::{
+    BlocklistAIHistoryModel, QueuedQuery, QueuedQueryId, QueuedQueryModel, QueuedQueryOrigin,
+};
 use crate::ai::llms::LLMId;
 use crate::ai::local_agent::{ExecutionBinding, ModelConfig, Pi, PiEvent, Problem};
 use crate::persistence::model::LocalAgentTurnOutcome;
@@ -262,8 +264,10 @@ impl BlocklistAIController {
                 let mut emit = move |event| {
                     let spawner = spawner.clone();
                     async move {
-                        spawner.spawn(move |controller, ctx| controller.apply_pi_event(id, event, ctx))
-                            .await.map_err(|_| Problem::PiInterrupted)
+                        spawner
+                            .spawn(move |controller, ctx| controller.apply_pi_event(id, event, ctx))
+                            .await
+                            .map_err(|_| Problem::PiInterrupted)
                     }
                 };
                 let result = tokio::select! {
@@ -296,7 +300,9 @@ impl BlocklistAIController {
                     None => TurnResult::stopped(pi.stop(emit).await),
                 }
             },
-            move |controller, result, ctx| controller.finish_local_agent_turn(id, submitted_prompt, result, ctx),
+            move |controller, result, ctx| {
+                controller.finish_local_agent_turn(id, submitted_prompt, result, ctx)
+            },
         );
         true
     }
@@ -342,8 +348,9 @@ impl BlocklistAIController {
         let row = match query_id {
             Some(query_id) => queue.ready_query(id, query_id),
             None => queue.ready_head(id),
-        }.filter(|row| !row.is_command() && row.shared_session_prompt().is_none())
-            .map(|row| (row.id(), row.text().to_owned()));
+        }
+        .filter(|row| !row.is_command() && row.shared_session_prompt().is_none())
+        .map(|row| (row.id(), row.text().to_owned()));
         if let Some((row_id, text)) = row
             && self.send_local_agent_query(text, id, true, ctx)
         {
@@ -393,7 +400,11 @@ impl BlocklistAIController {
                 return;
             }
             PiEvent::ToolFinished { id, result } => {
-                let Some(result) = turn.tool_calls.get_mut(&id).and_then(|call| call.finish(Some(result))) else {
+                let Some(result) = turn
+                    .tool_calls
+                    .get_mut(&id)
+                    .and_then(|call| call.finish(Some(result)))
+                else {
                     return;
                 };
                 turn.add_message(turn.new_message(MessageKind::ToolCallResult(result)))
@@ -424,13 +435,19 @@ impl BlocklistAIController {
                 session.turn = Some(turn);
                 ctx.spawn(
                     async move { TurnResult::stopped(pi.terminate().await) },
-                    move |controller, result, ctx| controller.finish_local_agent_turn(id, submitted_prompt, result, ctx),
+                    move |controller, result, ctx| {
+                        controller.finish_local_agent_turn(id, submitted_prompt, result, ctx)
+                    },
                 );
                 return;
             }
             result => result,
         };
-        let unfinished_results: Vec<_> = turn.tool_calls.values_mut().filter_map(|call| call.finish(None)).collect();
+        let unfinished_results: Vec<_> = turn
+            .tool_calls
+            .values_mut()
+            .filter_map(|call| call.finish(None))
+            .collect();
         let stream_id = turn.harness.stream_id.clone();
         let result = if unfinished_results.is_empty() {
             result
@@ -462,10 +479,23 @@ impl BlocklistAIController {
         let terminal_surface_id = self.terminal_surface_id;
         match result {
             TurnResult::Completed(pi) => {
-                self.local_agent_sessions.get_mut(&id).expect("session was bound").pi = Some(pi);
+                self.local_agent_sessions
+                    .get_mut(&id)
+                    .expect("session was bound")
+                    .pi = Some(pi);
                 BlocklistAIHistoryModel::handle(ctx).update(ctx, |history, ctx| {
-                    history.mark_response_stream_completed_successfully(&stream_id, id, terminal_surface_id, ctx);
-                    history.update_conversation_status(terminal_surface_id, id, ConversationStatus::Success, ctx);
+                    history.mark_response_stream_completed_successfully(
+                        &stream_id,
+                        id,
+                        terminal_surface_id,
+                        ctx,
+                    );
+                    history.update_conversation_status(
+                        terminal_surface_id,
+                        id,
+                        ConversationStatus::Success,
+                        ctx,
+                    );
                 });
                 self.dispatch_local_agent_queued_prompt(id, None, ctx);
             }

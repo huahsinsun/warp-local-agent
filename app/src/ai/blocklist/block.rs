@@ -2164,7 +2164,9 @@ impl AIBlock {
                         }
                         other => other.clone(),
                     };
-                    let is_local_tool = self.model.conversation(ctx)
+                    let is_local_tool = self
+                        .model
+                        .conversation(ctx)
                         .is_some_and(|conversation| conversation.driver().is_local_agent());
                     let command_text = if is_local_tool {
                         let title = match name.as_str() {
@@ -2174,7 +2176,10 @@ impl AIBlock {
                             "write" => "Write",
                             other => other,
                         };
-                        match display_input["command"].as_str().or_else(|| display_input["path"].as_str()) {
+                        match display_input["command"]
+                            .as_str()
+                            .or_else(|| display_input["path"].as_str())
+                        {
                             Some(argument) => format!("{title} {argument}"),
                             None => title.to_owned(),
                         }

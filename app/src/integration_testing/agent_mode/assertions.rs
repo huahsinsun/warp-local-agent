@@ -153,25 +153,27 @@ pub fn assert_any_exchange_action_result(
 ) -> AssertionCallback {
     Box::new(move |app, window_id| {
         let terminal_view = terminal_view(app, window_id, 0, 0);
-        BlocklistAIHistoryModel::handle(app).update(app, |history_model, _| {
-            match get_conversation(ConversationTarget::Active, terminal_view.id(), history_model) {
-                Ok(conversation) => {
-                    let results = conversation
-                        .root_task_exchanges()
-                        .flat_map(|exchange| &exchange.input)
-                        .filter_map(|input| input.action_result())
-                        .map(|result| &result.result)
-                        .collect::<Vec<_>>();
-                    if results.iter().any(|result| assertion(result)) {
-                        AssertionOutcome::Success
-                    } else {
-                        AssertionOutcome::failure(format!(
-                            "No action result matched the assertion. Found {results:?}"
-                        ))
-                    }
+        BlocklistAIHistoryModel::handle(app).update(app, |history_model, _| match get_conversation(
+            ConversationTarget::Active,
+            terminal_view.id(),
+            history_model,
+        ) {
+            Ok(conversation) => {
+                let results = conversation
+                    .root_task_exchanges()
+                    .flat_map(|exchange| &exchange.input)
+                    .filter_map(|input| input.action_result())
+                    .map(|result| &result.result)
+                    .collect::<Vec<_>>();
+                if results.iter().any(|result| assertion(result)) {
+                    AssertionOutcome::Success
+                } else {
+                    AssertionOutcome::failure(format!(
+                        "No action result matched the assertion. Found {results:?}"
+                    ))
                 }
-                Err(outcome) => outcome,
             }
+            Err(outcome) => outcome,
         })
     })
 }
@@ -179,15 +181,17 @@ pub fn assert_any_exchange_action_result(
 pub fn assert_active_agent_cancelled() -> AssertionCallback {
     Box::new(move |app, window_id| {
         let terminal_view = terminal_view(app, window_id, 0, 0);
-        BlocklistAIHistoryModel::handle(app).update(app, |history_model, _| {
-            match get_conversation(ConversationTarget::Active, terminal_view.id(), history_model) {
-                Ok(conversation) if conversation.status().is_cancelled() => AssertionOutcome::Success,
-                Ok(conversation) => AssertionOutcome::failure(format!(
-                    "Expected the conversation to be cancelled, found {:?}",
-                    conversation.status()
-                )),
-                Err(outcome) => outcome,
-            }
+        BlocklistAIHistoryModel::handle(app).update(app, |history_model, _| match get_conversation(
+            ConversationTarget::Active,
+            terminal_view.id(),
+            history_model,
+        ) {
+            Ok(conversation) if conversation.status().is_cancelled() => AssertionOutcome::Success,
+            Ok(conversation) => AssertionOutcome::failure(format!(
+                "Expected the conversation to be cancelled, found {:?}",
+                conversation.status()
+            )),
+            Err(outcome) => outcome,
         })
     })
 }
@@ -196,16 +200,26 @@ pub fn assert_active_agent_error_contains(expected: &'static str) -> AssertionCa
     Box::new(move |app, window_id| {
         let terminal_view = terminal_view(app, window_id, 0, 0);
         BlocklistAIHistoryModel::handle(app).update(app, |history_model, _| {
-            let conversation = match get_conversation(ConversationTarget::Active, terminal_view.id(), history_model) {
+            let conversation = match get_conversation(
+                ConversationTarget::Active,
+                terminal_view.id(),
+                history_model,
+            ) {
                 Ok(conversation) => conversation,
                 Err(outcome) => return outcome,
             };
             let last = conversation.root_task_exchanges().last();
             match last.map(|exchange| &exchange.output_status) {
-                Some(AIAgentOutputStatus::Finished { finished_output: FinishedAIAgentOutput::Error {
-                    error: RenderableAIError::AgentStreamFailure { error_message }, ..
-                }}) if error_message.contains(expected) => AssertionOutcome::Success,
-                actual => AssertionOutcome::failure(format!("Expected an agent error containing {expected:?}, found {actual:?}")),
+                Some(AIAgentOutputStatus::Finished {
+                    finished_output:
+                        FinishedAIAgentOutput::Error {
+                            error: RenderableAIError::AgentStreamFailure { error_message },
+                            ..
+                        },
+                }) if error_message.contains(expected) => AssertionOutcome::Success,
+                actual => AssertionOutcome::failure(format!(
+                    "Expected an agent error containing {expected:?}, found {actual:?}"
+                )),
             }
         })
     })
@@ -242,8 +256,8 @@ pub fn assert_active_agent_prompt_queue(expected: &'static [&'static str]) -> As
     Box::new(move |app, window_id| {
         let terminal_view = terminal_view(app, window_id, 0, 0);
         terminal_view.read(app, |_view, ctx| {
-            let Some(conversation) = BlocklistAIHistoryModel::as_ref(ctx)
-                .active_conversation(terminal_view.id())
+            let Some(conversation) =
+                BlocklistAIHistoryModel::as_ref(ctx).active_conversation(terminal_view.id())
             else {
                 return AssertionOutcome::failure("The agent conversation is missing".to_owned());
             };

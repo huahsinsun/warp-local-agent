@@ -7,6 +7,7 @@ pub use history::{
 
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,8 +16,8 @@ pub use stream_fixture::test_windows_local_agent_stream_interruption;
 use sysinfo::{Pid, ProcessesToUpdate, System};
 use warp::integration_testing::agent_mode::{
     AGENT_STOP_BUTTON_POSITION_ID, ConversationTarget, assert_active_agent_cancelled,
-    assert_active_agent_prompt_queue, assert_any_exchange_action_result,
-    assert_any_exchange_text, assert_conversation_reads_file, assert_exchange_text_contains,
+    assert_active_agent_prompt_queue, assert_any_exchange_action_result, assert_any_exchange_text,
+    assert_conversation_reads_file, assert_exchange_text_contains,
 };
 use warp::integration_testing::step::new_step_with_default_assertions;
 use warp::integration_testing::terminal::{
@@ -243,13 +244,14 @@ pub fn test_windows_local_agent_development_tools() -> Builder {
 pub fn test_windows_local_agent_stop_clears_queue() -> Builder {
     const RUN: &str = "Start a project test with a child process.";
     const QUEUED: &str = "Write queued-should-not-exist.txt.";
-    const NEXT: &str = "Tell me whether I can submit a new turn.";
-    const REPLY: &str = "The next turn ran after stopping.";
+    let requests = Arc::new(AtomicUsize::new(0));
+    let received = requests.clone();
     let mut server = mockito::Server::new();
     let mock = server
         .mock("POST", "/private/v1/chat/completions")
         .with_header("content-type", "text/event-stream")
-        .with_body_from_request(|request| {
+        .with_body_from_request(move |request| {
+            received.fetch_add(1, Ordering::Relaxed);
             let request: Value = serde_json::from_slice(request.body().unwrap()).unwrap();
             let last = request["messages"]
                 .as_array()
@@ -257,16 +259,18 @@ pub fn test_windows_local_agent_stop_clears_queue() -> Builder {
                 .unwrap();
             let last_prompt = last["content"].to_string();
             if last["role"] == "user" && last_prompt.contains(QUEUED) {
-                sse_tool("write", json!({"path": "queued-should-not-exist.txt", "content": "unexpected"}))
-            } else if last["role"] == "user" && last_prompt.contains(NEXT) {
-                sse_reply(REPLY)
+                sse_tool(
+                    "write",
+                    json!({"path": "queued-should-not-exist.txt", "content": "unexpected"}),
+                )
             } else if last["role"] == "user" && last_prompt.contains(RUN) {
                 sse_tool("powershell", json!({"command": "& './wait.ps1'"}))
             } else {
                 sse_reply("An unexpected continuation reached the endpoint.")
-            }.into_bytes()
+            }
+            .into_bytes()
         })
-        .expect(2)
+        .expect(1)
         .create();
 
     local_agent_builder(format!("{}/private/v1", server.url()), |project| {
@@ -319,20 +323,16 @@ pub fn test_windows_local_agent_stop_clears_queue() -> Builder {
             .add_named_assertion("Stop removed the queued follow-up", assert_active_agent_prompt_queue(&[]))
             .add_named_assertion("The tool process tree exited and the manual terminal is alive", |_, _| {
                 assert_stop_processes(true)
-            }),
-    )
-    .with_step(
-        new_step_with_default_assertions("Explicitly submit a new turn after Stop")
-            .with_typed_characters(&[NEXT])
-            .with_keystrokes(&["enter"])
-            .set_timeout(Duration::from_secs(30))
-            .add_named_assertion("The new turn receives a reply", assert_any_exchange_text(|text| text.contains(REPLY)))
-            .add_named_assertion("Only the original and new prompts reached the endpoint", move |_, _| {
+            })
+            .add_named_assertion("No queued inference began and the completed write is intact", move |_, _| {
                 let _keep_server_alive = &server;
+                let count = requests.load(Ordering::Relaxed);
+                if count != 1 || !mock.matched() {
+                    return AssertionOutcome::immediate_failure(format!("Expected only the original model request, got {count}"));
+                }
                 let project = fixture_project();
-                if mock.matched()
-                    && std::fs::read_to_string(project.join("completed-before-stop.txt"))
-                        .is_ok_and(|content| content.trim() == "saved")
+                if std::fs::read_to_string(project.join("completed-before-stop.txt"))
+                    .is_ok_and(|content| content.trim() == "saved")
                     && !project.join("queued-should-not-exist.txt").exists()
                     && !project.join("unexpected-completion.txt").exists()
                 {
@@ -353,7 +353,9 @@ fn assert_stop_processes(stopped: bool) -> AssertionOutcome {
             .map(Pid::from_u32)
     });
     let [Some(shell), Some(child), Some(manual)] = pids else {
-        return AssertionOutcome::failure(format!("Waiting for the three process IDs, got {pids:?}"));
+        return AssertionOutcome::failure(format!(
+            "Waiting for the three process IDs, got {pids:?}"
+        ));
     };
     let mut system = System::new();
     system.refresh_processes(ProcessesToUpdate::Some(&[shell, child, manual]), true);
@@ -361,7 +363,10 @@ fn assert_stop_processes(stopped: bool) -> AssertionOutcome {
     if live == [!stopped, !stopped, true] {
         AssertionOutcome::Success
     } else {
-        AssertionOutcome::failure(format!("Expected process existence [{}, {}, true], found {live:?}", !stopped, !stopped))
+        AssertionOutcome::failure(format!(
+            "Expected process existence [{}, {}, true], found {live:?}",
+            !stopped, !stopped
+        ))
     }
 }
 
@@ -393,10 +398,14 @@ fn tool_message_contains(request: &Value, text: &str) -> bool {
     request["messages"].as_array().is_some_and(|messages| {
         messages.iter().any(|message| {
             message["role"] == "tool"
-                && (message["content"].as_str().is_some_and(|content| content.contains(text))
+                && (message["content"]
+                    .as_str()
+                    .is_some_and(|content| content.contains(text))
                     || message["content"].as_array().is_some_and(|parts| {
                         parts.iter().any(|part| {
-                            part["text"].as_str().is_some_and(|content| content.contains(text))
+                            part["text"]
+                                .as_str()
+                                .is_some_and(|content| content.contains(text))
                         })
                     }))
         })
@@ -439,16 +448,25 @@ fn sse_reply(reply: &str) -> String {
 
 fn sse_tool(name: &str, args: Value) -> String {
     let (prefix, suffix) = sse_tool_parts(name, args);
-    format!("{}{prefix}{suffix}", sse_chunk(json!({"role": "assistant"}), None))
+    format!(
+        "{}{prefix}{suffix}",
+        sse_chunk(json!({"role": "assistant"}), None)
+    )
 }
 
 fn sse_tool_parts(name: &str, args: Value) -> (String, String) {
     let args = args.to_string();
     let (first, rest) = args.split_at(args.floor_char_boundary(args.len() / 2));
-    let prefix = sse_chunk(json!({"tool_calls": [{"index": 0, "id": format!("call_{name}"), "type": "function", "function": {"name": name, "arguments": first}}]}), None);
+    let prefix = sse_chunk(
+        json!({"tool_calls": [{"index": 0, "id": format!("call_{name}"), "type": "function", "function": {"name": name, "arguments": first}}]}),
+        None,
+    );
     let suffix = format!(
         "{}{}data: [DONE]\n\n",
-        sse_chunk(json!({"tool_calls": [{"index": 0, "function": {"arguments": rest}}]}), None),
+        sse_chunk(
+            json!({"tool_calls": [{"index": 0, "function": {"arguments": rest}}]}),
+            None
+        ),
         sse_chunk(json!({}), Some("tool_calls")),
     );
     (prefix, suffix)

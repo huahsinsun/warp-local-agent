@@ -883,7 +883,8 @@ fn render_stop_button(props: ButtonProps, appearance: &Appearance) -> Box<dyn El
     let button = SavePosition::new(
         button,
         crate::integration_testing::agent_mode::AGENT_STOP_BUTTON_POSITION_ID,
-    ).finish();
+    )
+    .finish();
     button
 }
 
