@@ -29,6 +29,7 @@ use itertools::Itertools;
 use lazy_static::lazy_static;
 use log::debug;
 use vte::{Params, Parser as VteParser, Perform as VtePerform};
+use warp_core::channel::ChannelState;
 use warp_core::features::FeatureFlag;
 use warp_core::{safe_debug, safe_error, safe_warn};
 use warp_errors::report_error;
@@ -661,10 +662,12 @@ impl<'a, H: Handler + 'a, W: io::Write> Performer<'a, H, W> {
     fn handle_decoded_data(&mut self, decoded_data: Result<Vec<u8>, hex::FromHexError>) {
         match decoded_data {
             Ok(decoded_data) => {
-                safe_debug!(
-                    safe: ("Decoded payload"),
-                    full: ("Decoded payload string: {:?}", std::str::from_utf8(&decoded_data))
-                );
+                if !ChannelState::is_accountless() {
+                    safe_debug!(
+                        safe: ("Decoded payload"),
+                        full: ("Decoded payload string: {:?}", std::str::from_utf8(&decoded_data))
+                    );
+                }
 
                 let hook = serde_json::from_slice::<DProtoHook>(&decoded_data);
                 if let Ok(hook) = &hook {
@@ -773,10 +776,12 @@ where
         match self.state.dcs_data.final_char {
             HEX_ENCODED_JSON_MARKER => {
                 let dcs_data_str = String::from_utf8_lossy(&self.state.dcs_data.data);
-                safe_debug!(
-                    safe: ("Received DCS string"),
-                    full: ("Received DCS string with JSON payload: {:?}", dcs_data_str)
-                );
+                if !ChannelState::is_accountless() {
+                    safe_debug!(
+                        safe: ("Received DCS string"),
+                        full: ("Received DCS string with JSON payload: {:?}", dcs_data_str)
+                    );
+                }
                 let decoded_data = hex::decode(&*dcs_data_str);
                 self.handle_decoded_data(decoded_data);
             }
@@ -1134,10 +1139,12 @@ where
                             log::warn!("Warp OSC marker did not contain payload");
                             return;
                         };
-                        safe_debug!(
-                            safe: ("Received Warp OSC string for shell hook"),
-                            full: ("Received Warp OSC string for shell hook with JSON payload: {:?}", data_str)
-                        );
+                        if !ChannelState::is_accountless() {
+                            safe_debug!(
+                                safe: ("Received Warp OSC string for shell hook"),
+                                full: ("Received Warp OSC string for shell hook with JSON payload: {:?}", data_str)
+                            );
+                        }
                         let decoded_data = hex::decode(&*data_str);
                         self.handle_decoded_data(decoded_data);
                     }
@@ -1150,10 +1157,12 @@ where
                             log::warn!("Warp OSC marker did not contain payload");
                             return;
                         };
-                        safe_debug!(
-                            safe: ("Received Warp OSC string for shell hook"),
-                            full: ("Received Warp OSC string for shell hook with JSON payload: {:?}", data_str)
-                        );
+                        if !ChannelState::is_accountless() {
+                            safe_debug!(
+                                safe: ("Received Warp OSC string for shell hook"),
+                                full: ("Received Warp OSC string for shell hook with JSON payload: {:?}", data_str)
+                            );
+                        }
                         let hook = serde_json::from_str::<DProtoHook>(&data_str);
                         self.handle_unencoded_hook(hook)
                     }

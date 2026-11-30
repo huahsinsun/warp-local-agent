@@ -386,6 +386,8 @@ pub struct TerminalModel {
     /// Always non-empty (includes an invisible block).
     block_list: BlockList,
     lifecycle_coordinator: BlockLifecycleCoordinator,
+    #[cfg(windows)]
+    local_agent_prompt: Option<(SessionId, BlockId, crate::ai::local_agent::WslPrompt)>,
     /// Whether the blocklist has been cleared in the lifetime of this terminal model.
     pub blocklist_has_been_cleared: bool,
 
@@ -1089,6 +1091,8 @@ impl TerminalModel {
             is_input_dirty: false,
             block_list,
             lifecycle_coordinator: BlockLifecycleCoordinator::default(),
+            #[cfg(windows)]
+            local_agent_prompt: None,
             blocklist_has_been_cleared: false,
             alt_screen_active: false,
             title_stack: Vec::new(),
@@ -1691,6 +1695,32 @@ impl TerminalModel {
 
     pub fn active_block_metadata(&self) -> BlockMetadata {
         self.block_list.active_block().metadata()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn idle_local_agent_prompt(
+        &self,
+        session: SessionId,
+    ) -> Option<(BlockMetadata, Option<&crate::ai::local_agent::WslPrompt>)> {
+        let block = self.block_list.active_block();
+        if self.handled_exit
+            || self.alt_screen_active
+            || self.pending_session_info.is_some()
+            || self.has_pending_ssh_session()
+            || !self.block_list.is_bootstrapping_precmd_done()
+            || !block.has_received_precmd()
+            || block.started()
+            || block.finished()
+            || block.session_id() != Some(session)
+        {
+            return None;
+        }
+        let environment = self
+            .local_agent_prompt
+            .as_ref()
+            .filter(|(id, block_id, _)| *id == session && block_id == block.id())
+            .map(|(_, _, environment)| environment);
+        Some((block.metadata(), environment))
     }
 
     pub fn active_block_id(&self) -> &BlockId {
@@ -2472,9 +2502,20 @@ impl TerminalModel {
     }
 
     /// Applies prompt metadata through the normal once-per-block path.
-    fn apply_precmd_to_fresh_block(&mut self, data: PromptMetadata) {
+    fn apply_precmd_to_fresh_block(&mut self, mut data: PromptMetadata) {
         self.ignore_bootstrapping_messages = false;
         let session_id = data.session_id;
+        let local_agent_environment = data.local_agent_environment.take();
+        #[cfg(windows)]
+        if crate::ai::local_agent::is_enabled() {
+            self.local_agent_prompt = session_id.and_then(|id| {
+                let environment =
+                    crate::ai::local_agent::WslPrompt::decode(&local_agent_environment?.0)?;
+                Some((id.into(), self.active_block_id().clone(), environment))
+            });
+        }
+        #[cfg(not(windows))]
+        drop(local_agent_environment);
         let mut env_vars = HashMap::new();
         if let Some(kube_config) = data.kube_config.clone() {
             env_vars.insert("KUBECONFIG".to_string(), kube_config);

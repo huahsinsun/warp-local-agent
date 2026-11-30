@@ -44,6 +44,8 @@ mod video_recording;
 mod websockets;
 #[cfg(windows)]
 mod windows_local_agent;
+#[cfg(windows)]
+mod windows_wsl_local_agent;
 mod workflows;
 mod workspace;
 
@@ -212,6 +214,8 @@ use warpui_core::{
 pub use websockets::*;
 #[cfg(windows)]
 pub use windows_local_agent::*;
+#[cfg(windows)]
+pub use windows_wsl_local_agent::*;
 pub use workflows::*;
 pub use workspace::*;
 

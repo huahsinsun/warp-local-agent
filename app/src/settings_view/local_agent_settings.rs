@@ -7,7 +7,7 @@ use warpui::{
 };
 
 use super::WarpAgentPageView;
-use crate::ai::local_agent::{CredentialChange, ModelConfig};
+use crate::ai::local_agent::{CredentialChange, ModelConfig, ModelEnvironment};
 use crate::appearance::{Appearance, AppearanceEvent};
 use crate::editor::{EditorView, SingleLineEditorOptions, TextOptions};
 use crate::settings_view::editor_text_colors;
@@ -17,12 +17,17 @@ use crate::settings_view::settings_page::{
 
 pub(super) struct LocalModelWidget {
     form: ViewHandle<LocalModelForm>,
+    is_wsl: bool,
 }
 
 impl LocalModelWidget {
-    pub(super) fn new(ctx: &mut ViewContext<WarpAgentPageView>) -> Self {
+    pub(super) fn new(
+        environment: ModelEnvironment,
+        ctx: &mut ViewContext<WarpAgentPageView>,
+    ) -> Self {
         Self {
-            form: ctx.add_typed_action_view(LocalModelForm::new),
+            is_wsl: matches!(environment, ModelEnvironment::Wsl { .. }),
+            form: ctx.add_typed_action_view(move |ctx| LocalModelForm::new(environment, ctx)),
         }
     }
 }
@@ -31,7 +36,11 @@ impl SettingsWidget for LocalModelWidget {
     type View = WarpAgentPageView;
 
     fn search_terms(&self) -> &str {
-        "local agent Windows PowerShell Pi private model Qwen inference endpoint API key credentials"
+        if self.is_wsl {
+            "local agent WSL Linux Pi private model Qwen inference endpoint API key credentials"
+        } else {
+            "local agent Windows PowerShell Pi private model Qwen inference endpoint API key credentials"
+        }
     }
 
     fn render(&self, _: &Self::View, _: &Appearance, _: &AppContext) -> Box<dyn Element> {
@@ -40,6 +49,7 @@ impl SettingsWidget for LocalModelWidget {
 }
 
 struct LocalModelForm {
+    environment: ModelEnvironment,
     endpoint: ViewHandle<EditorView>,
     model: ViewHandle<EditorView>,
     key: ViewHandle<EditorView>,
@@ -50,14 +60,14 @@ struct LocalModelForm {
 }
 
 impl LocalModelForm {
-    fn new(ctx: &mut ViewContext<Self>) -> Self {
-        let (config, status) = match ModelConfig::load() {
+    fn new(environment: ModelEnvironment, ctx: &mut ViewContext<Self>) -> Self {
+        let (config, status) = match ModelConfig::load(&environment) {
             Ok(config) => (config, None),
             Err(problem) => (ModelConfig::default(), Some(problem.to_string())),
         };
         let endpoint = Self::editor(&config.endpoint, false, ctx);
         let model = Self::editor(&config.model, false, ctx);
-        let saved_key = config.has_credential(ctx).unwrap_or_default();
+        let saved_key = config.has_credential(&environment, ctx).unwrap_or_default();
         let key = Self::editor("", true, ctx);
         ctx.subscribe_to_model(&Appearance::handle(ctx), |view, _, event, ctx| {
             if matches!(event, AppearanceEvent::ThemeChanged) {
@@ -71,6 +81,7 @@ impl LocalModelForm {
             }
         });
         Self {
+            environment,
             endpoint,
             model,
             key,
@@ -131,19 +142,19 @@ impl TypedActionView for LocalModelForm {
                     CredentialChange::Set(key.trim())
                 };
                 config
-                    .save(change, ctx)
+                    .save(&self.environment, change, ctx)
                     .map(|()| "Saved. New conversations use these model settings.")
             }
-            LocalModelAction::RemoveKey => ModelConfig::load()
-                .and_then(|config| config.save(CredentialChange::Remove, ctx))
+            LocalModelAction::RemoveKey => ModelConfig::load(&self.environment)
+                .and_then(|config| config.save(&self.environment, CredentialChange::Remove, ctx))
                 .map(|()| "Saved API key removed."),
         };
         self.status = Some(match result {
             Ok(status) => {
                 self.key
                     .update(ctx, |editor, ctx| editor.set_buffer_text("", ctx));
-                self.saved_key = ModelConfig::load()
-                    .and_then(|config| config.has_credential(ctx))
+                self.saved_key = ModelConfig::load(&self.environment)
+                    .and_then(|config| config.has_credential(&self.environment, ctx))
                     .unwrap_or_default();
                 status.to_owned()
             }
@@ -161,7 +172,15 @@ impl View for LocalModelForm {
     fn render(&self, ctx: &AppContext) -> Box<dyn Element> {
         let appearance = Appearance::as_ref(ctx);
         let ui = appearance.ui_builder();
-        let mut fields = Flex::column();
+        let mut fields = Flex::column().with_child(
+            Text::new(
+                self.environment.label(),
+                appearance.ui_font_family(),
+                CONTENT_FONT_SIZE,
+            )
+            .with_color(appearance.theme().foreground().into())
+            .finish(),
+        );
         for (label, editor, description) in [
             (
                 "Model endpoint",

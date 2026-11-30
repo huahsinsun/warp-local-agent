@@ -574,6 +574,13 @@ if [ -z "$WARP_BOOTSTRAPPED" ]; then
         # command that was run.
         local exit_code=$?
         local next_block_id="precmd-$WARP_SESSION_ID-$((block_id++))"
+        local local_agent_environment=""
+        if [[ "@@WARP_LOCAL_AGENT_PROMPT@@" == 1 && -n "${WSL_DISTRO_NAME-}" && -z "${WARP_IS_SSH-}${SSH_CONNECTION-}${SSH_CLIENT-}${SSH_TTY-}" ]]; then
+          local_agent_environment=$({
+            printf '%s\0' "$WSL_DISTRO_NAME" "$(/usr/bin/id -un)" "$EUID" "$PATH" "${VIRTUAL_ENV-}"
+            builtin pwd -P 2>/dev/null
+          } | /usr/bin/head -c 12289 | /usr/bin/od -An -v -tx1 | /usr/bin/tr -d ' \n')
+        fi
         if [ "$WARP_IN_MSYS2" = true ]; then
           warp_send_hook_via_kv_pairs_start "CommandFinished"
           warp_send_hook_kv_pair "exit_code" "$exit_code"
@@ -613,6 +620,7 @@ if [ -z "$WARP_BOOTSTRAPPED" ]; then
             \"virtual_env\": \"\",
             \"conda_env\": \"\",
             \"node_version\": \"\",
+            \"local_agent_environment\": \"$local_agent_environment\",
             \"session_id\": $WARP_SESSION_ID,
             \"is_after_in_band_command\": true
             }}"
@@ -835,6 +843,7 @@ if [ -z "$WARP_BOOTSTRAPPED" ]; then
           \"virtual_env\": \"$escaped_virtual_env\",
           \"conda_env\": \"$escaped_conda_env\",
           \"node_version\": \"$escaped_node_version\",
+          \"local_agent_environment\": \"$local_agent_environment\",
           \"session_id\": $WARP_SESSION_ID
           }}"
           warp_send_json_message "$escaped_json"

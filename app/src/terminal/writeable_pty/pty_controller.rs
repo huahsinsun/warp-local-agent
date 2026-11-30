@@ -338,6 +338,17 @@ impl<T: EventLoopSender> PtyController<T> {
         }
 
         let bootstrap = bootstrap::script_for_shell(shell_type, &crate::ASSETS);
+        #[cfg(windows)]
+        let bootstrap = if crate::ai::local_agent::capture_wsl_prompts(pending_session_info) {
+            Cow::Owned(
+                str::from_utf8(&bootstrap)
+                    .expect("bootstrap script is UTF-8")
+                    .replace("@@WARP_LOCAL_AGENT_PROMPT@@", "1")
+                    .into_bytes(),
+            )
+        } else {
+            bootstrap
+        };
         self.write_bootstrap_script_to_shell(pending_session_info, ctx, shell_type, bootstrap);
     }
 

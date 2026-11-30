@@ -651,6 +651,7 @@ fn parse_dcs_precmd_classifies_payload_with_completion_metadata() {
                     conda_env: Some("numpy".to_string()),
                     node_version: None,
                     kube_config: None,
+                    local_agent_environment: None,
                     session_id: Some(167303092612201),
                     ps1_is_encoded: None,
                     is_after_in_band_command: false,
