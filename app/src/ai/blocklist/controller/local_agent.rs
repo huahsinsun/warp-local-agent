@@ -1,4 +1,7 @@
+mod tool;
+
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::time::SystemTime;
 
 use chrono::Local;
@@ -9,15 +12,18 @@ use warp_multi_agent_api::client_action::{
     Action, AddMessagesToTask, AppendToMessageContent, CreateTask,
 };
 use warp_multi_agent_api::message::{AgentOutput, Message as MessageKind, UserQuery};
-use warp_multi_agent_api::response_event::{self, ClientActions, StreamFinished, stream_finished};
+use warp_multi_agent_api::response_event::{self, ClientActions};
 use warp_multi_agent_api::{ClientAction, Message, ResponseEvent, Task};
 use warpui::{ModelContext, SingletonEntity as _};
 
+use self::tool::PiToolCall;
 use super::external_harness::ExternalHarnessTurn;
 use super::{BlocklistAIController, BlocklistAIControllerEvent, RequestInput};
-use crate::ai::agent::conversation::{AIConversationId, ConversationDriver};
+use crate::ai::agent::conversation::{AIConversationId, ConversationDriver, ConversationStatus};
 use crate::ai::agent::{CancellationReason, RenderableAIError};
-use crate::ai::blocklist::BlocklistAIHistoryModel;
+use crate::ai::blocklist::{
+    BlocklistAIHistoryModel, QueuedQuery, QueuedQueryId, QueuedQueryModel, QueuedQueryOrigin,
+};
 use crate::ai::llms::LLMId;
 use crate::ai::local_agent::{ExecutionBinding, ModelConfig, Pi, PiEvent, Problem};
 
@@ -32,6 +38,7 @@ struct LocalAgentTurn {
     harness: ExternalHarnessTurn,
     task_id: String,
     output_messages: HashMap<u64, String>,
+    tool_calls: HashMap<String, PiToolCall>,
     cancel: Option<oneshot::Sender<()>>,
     cancellation_reason: CancellationReason,
 }
@@ -43,6 +50,19 @@ enum TurnResult {
         retry_prompt: bool,
     },
     Stopped,
+}
+
+impl TurnResult {
+    fn stopped(confirmed: bool) -> Self {
+        if confirmed {
+            Self::Stopped
+        } else {
+            Self::Failed {
+                problem: Problem::StopUnconfirmed,
+                retry_prompt: false,
+            }
+        }
+    }
 }
 
 impl BlocklistAIController {
@@ -72,6 +92,7 @@ impl BlocklistAIController {
         &mut self,
         query: String,
         id: AIConversationId,
+        is_queued_prompt: bool,
         ctx: &mut ModelContext<Self>,
     ) -> bool {
         if query.trim().is_empty() {
@@ -92,8 +113,13 @@ impl BlocklistAIController {
             .local_agent_sessions
             .get_mut(&id)
             .expect("session was bound");
-        if session.turn.is_some() {
-            return false;
+        if let Some(turn) = &session.turn {
+            if is_queued_prompt || turn.cancel.is_none() {
+                return false;
+            }
+            let row = QueuedQuery::new(query, QueuedQueryOrigin::AutoQueueToggle);
+            QueuedQueryModel::handle(ctx).update(ctx, |queue, ctx| queue.append(id, row, ctx));
+            return true;
         }
         let environment = session.binding.as_ref().map(ExecutionBinding::environment);
         let config = match (&session.config, &environment) {
@@ -144,11 +170,12 @@ impl BlocklistAIController {
             }
             return false;
         };
-        let (cancel, cancelled) = oneshot::channel();
+        let (cancel, mut cancelled) = oneshot::channel();
         let turn = LocalAgentTurn {
             harness,
             task_id: root_task.to_string(),
             output_messages: HashMap::new(),
+            tool_calls: HashMap::new(),
             cancel: Some(cancel),
             cancellation_reason: CancellationReason::ManuallyCancelled,
         };
@@ -175,7 +202,7 @@ impl BlocklistAIController {
             .turn = Some(turn);
         ctx.emit(BlocklistAIControllerEvent::SentRequest {
             contains_user_query: true,
-            is_queued_prompt: false,
+            is_queued_prompt,
             model_id,
             stream_id,
         });
@@ -184,36 +211,66 @@ impl BlocklistAIController {
         let submitted_prompt = query.clone();
         ctx.spawn(
             async move {
-                let run = async {
-                    if let Some((binding, config, authorization)) = startup.map_err(|problem| (problem, true))? {
-                        pi = Some(Box::new(Pi::start(binding, id.to_string(), config, authorization).await
-                            .map_err(|problem| (problem, true))?));
+                // Let startup settle before honoring Stop so a launched process always has a
+                // handle we can verify. The prompt stays unsent during startup.
+                let startup = match startup {
+                    Ok(Some((binding, config, authorization))) => {
+                        Pi::start(binding, id.to_string(), config, authorization)
+                            .await
+                            .map(|started| {
+                                pi = Some(Box::new(started));
+                            })
                     }
-                    pi.as_mut().expect("Pi is ready").prompt(query, move |event| {
-                        let spawner = spawner.clone();
-                        async move {
-                            spawner.spawn(move |controller, ctx| controller.apply_pi_event(id, event, ctx))
-                                .await.map_err(|_| Problem::PiInterrupted)
-                        }
-                    }).await.map_err(|problem| (problem, false))
+                    Ok(None) => Ok(()),
+                    Err(problem) => Err(problem),
                 };
-                tokio::select! {
-                    biased;
-                    _ = cancelled => {
-                        if let Some(pi) = pi
-                            && !pi.stop().await
-                        {
-                            return TurnResult::Failed { problem: Problem::StopUnconfirmed, retry_prompt: false };
-                        }
-                        TurnResult::Stopped
+                if !matches!(cancelled.try_recv(), Ok(None)) {
+                    let confirmed = match pi {
+                        Some(pi) => pi.terminate().await,
+                        None => !matches!(startup, Err(Problem::StopUnconfirmed)),
+                    };
+                    return TurnResult::stopped(confirmed);
+                }
+                if let Err(problem) = startup {
+                    return TurnResult::Failed {
+                        retry_prompt: !matches!(problem, Problem::StopUnconfirmed),
+                        problem,
+                    };
+                }
+                let mut pi = pi.expect("Pi is ready");
+                let mut emit = move |event| {
+                    let spawner = spawner.clone();
+                    async move {
+                        spawner
+                            .spawn(move |controller, ctx| controller.apply_pi_event(id, event, ctx))
+                            .await
+                            .map_err(|_| Problem::PiInterrupted)
                     }
-                    result = run => match result {
-                        Ok(()) => TurnResult::Completed(pi.expect("Pi completed the turn")),
-                        Err((problem, retry_prompt)) => TurnResult::Failed { problem, retry_prompt },
-                    },
+                };
+                let result = tokio::select! {
+                    biased;
+                    _ = cancelled => None,
+                    result = pi.prompt(query, &mut emit) => Some(result),
+                };
+                match result {
+                    Some(Ok(())) => TurnResult::Completed(pi),
+                    Some(Err(problem)) => {
+                        let problem = if pi.stop(emit).await {
+                            problem
+                        } else {
+                            Problem::StopUnconfirmed
+                        };
+                        TurnResult::Failed {
+                            problem,
+                            retry_prompt: false,
+                        }
+                    }
+                    None => TurnResult::stopped(pi.stop(emit).await),
                 }
             },
-            move |controller, result, ctx| controller.finish_local_agent_turn(id, submitted_prompt, result, ctx),
+            move |controller, result, ctx| {
+                controller.finish_local_agent_turn(id, submitted_prompt, result, ctx)
+            },
         );
         true
     }
@@ -222,15 +279,52 @@ impl BlocklistAIController {
         &mut self,
         id: AIConversationId,
         reason: CancellationReason,
+        ctx: &mut ModelContext<Self>,
     ) -> bool {
         let Some(session) = self.local_agent_sessions.get_mut(&id) else {
             return false;
         };
+        Self::discard_local_agent_queue(id, ctx);
         if let Some(turn) = session.turn.as_mut()
             && let Some(cancel) = turn.cancel.take()
         {
             turn.cancellation_reason = reason;
             let _ = cancel.send(());
+        }
+        true
+    }
+
+    fn discard_local_agent_queue(id: AIConversationId, ctx: &mut ModelContext<Self>) {
+        QueuedQueryModel::handle(ctx).update(ctx, |queue, ctx| {
+            queue.clear_queue(id, ctx);
+        });
+    }
+
+    pub(super) fn dispatch_local_agent_queued_prompt(
+        &mut self,
+        id: AIConversationId,
+        query_id: Option<QueuedQueryId>,
+        ctx: &mut ModelContext<Self>,
+    ) -> bool {
+        let Some(session) = self.local_agent_sessions.get(&id) else {
+            return false;
+        };
+        if session.turn.is_some() {
+            return true;
+        }
+        let queue = QueuedQueryModel::as_ref(ctx);
+        let row = match query_id {
+            Some(query_id) => queue.ready_query(id, query_id),
+            None => queue.ready_head(id),
+        }
+        .filter(|row| !row.is_command() && row.shared_session_prompt().is_none())
+        .map(|row| (row.id(), row.text().to_owned()));
+        if let Some((row_id, text)) = row
+            && self.send_local_agent_query(text, id, true, ctx)
+        {
+            QueuedQueryModel::handle(ctx).update(ctx, |queue, ctx| {
+                queue.remove_fired_row(id, row_id, ctx);
+            });
         }
         true
     }
@@ -250,9 +344,36 @@ impl BlocklistAIController {
         };
         let action = match event {
             PiEvent::Text { block, delta } => turn.text_delta(block, delta),
+            PiEvent::AssistantMessageStarted => {
+                turn.tool_calls.retain(|_, call| !call.is_finished());
+                return;
+            }
             PiEvent::AssistantMessageEnded => {
                 turn.output_messages.clear();
                 return;
+            }
+            PiEvent::ToolStarted { id, name, args } => {
+                let Entry::Vacant(call) = turn.tool_calls.entry(id) else {
+                    return;
+                };
+                let announcement = call.insert(PiToolCall::new(name, args)).announcement();
+                turn.add_message(turn.new_message(MessageKind::ToolCall(announcement)))
+            }
+            PiEvent::ToolUpdated { id, output } => {
+                if let Some(call) = turn.tool_calls.get_mut(&id) {
+                    call.update(output);
+                }
+                return;
+            }
+            PiEvent::ToolFinished { id, result } => {
+                let Some(result) = turn
+                    .tool_calls
+                    .get_mut(&id)
+                    .and_then(|call| call.finish(Some(result)))
+                else {
+                    return;
+                };
+                turn.add_message(turn.new_message(MessageKind::ToolCallResult(result)))
             }
         };
         let stream_id = turn.harness.stream_id.clone();
@@ -269,24 +390,71 @@ impl BlocklistAIController {
         let Some(session) = self.local_agent_sessions.get_mut(&id) else {
             return;
         };
-        let Some(turn) = session.turn.take() else {
+        let Some(mut turn) = session.turn.take() else {
             return;
         };
-        let stream_id = turn.harness.stream_id;
+        let result = match result {
+            TurnResult::Completed(pi) if turn.cancel.is_none() => {
+                session.turn = Some(turn);
+                ctx.spawn(
+                    async move { TurnResult::stopped(pi.terminate().await) },
+                    move |controller, result, ctx| {
+                        controller.finish_local_agent_turn(id, submitted_prompt, result, ctx)
+                    },
+                );
+                return;
+            }
+            result => result,
+        };
+        let unfinished_results: Vec<_> = turn
+            .tool_calls
+            .values_mut()
+            .filter_map(|call| call.finish(None))
+            .collect();
+        let stream_id = turn.harness.stream_id.clone();
+        let result = if unfinished_results.is_empty() {
+            result
+        } else {
+            self.apply_external_harness_event(
+                &stream_id,
+                client_actions(unfinished_results.into_iter().map(|result| {
+                    turn.add_message(turn.new_message(MessageKind::ToolCallResult(result)))
+                })),
+                ctx,
+            );
+            match result {
+                TurnResult::Completed(_) => TurnResult::Failed {
+                    problem: Problem::PiInterrupted,
+                    retry_prompt: false,
+                },
+                result => result,
+            }
+        };
+        if !matches!(result, TurnResult::Completed(_)) {
+            Self::discard_local_agent_queue(id, ctx);
+        }
+        let terminal_surface_id = self.terminal_surface_id;
         match result {
             TurnResult::Completed(pi) => {
-                session.pi = Some(pi);
-                let finished = StreamFinished {
-                    reason: Some(stream_finished::Reason::Done(stream_finished::Done {})),
-                    ..Default::default()
-                };
-                self.apply_external_harness_event(
-                    &stream_id,
-                    ResponseEvent {
-                        r#type: Some(response_event::Type::Finished(finished)),
-                    },
-                    ctx,
-                );
+                self.local_agent_sessions
+                    .get_mut(&id)
+                    .expect("session was bound")
+                    .pi = Some(pi);
+                BlocklistAIHistoryModel::handle(ctx).update(ctx, |history, ctx| {
+                    history.mark_response_stream_completed_successfully(
+                        &stream_id,
+                        id,
+                        terminal_surface_id,
+                        ctx,
+                    );
+                    history.update_conversation_status(
+                        terminal_surface_id,
+                        id,
+                        ConversationStatus::Success,
+                        ctx,
+                    );
+                });
+                self.dispatch_local_agent_queued_prompt(id, None, ctx);
             }
             TurnResult::Failed {
                 problem,
@@ -295,7 +463,6 @@ impl BlocklistAIController {
                 let error = RenderableAIError::AgentStreamFailure {
                     error_message: problem.to_string(),
                 };
-                let terminal_surface_id = self.terminal_surface_id;
                 BlocklistAIHistoryModel::handle(ctx).update(ctx, |history, ctx| {
                     history.mark_response_stream_completed_with_error(
                         error,

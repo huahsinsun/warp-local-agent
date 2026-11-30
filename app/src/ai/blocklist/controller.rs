@@ -1466,7 +1466,7 @@ impl BlocklistAIController {
         #[cfg(windows)]
         if crate::ai::local_agent::is_enabled() {
             let conversation_id = self.start_new_conversation_for_request(ctx).id();
-            self.send_local_agent_query(query, conversation_id, ctx);
+            self.send_local_agent_query(query, conversation_id, is_queued_prompt, ctx);
             return;
         }
 
@@ -1672,7 +1672,7 @@ impl BlocklistAIController {
     ) -> bool {
         #[cfg(windows)]
         if crate::ai::local_agent::is_enabled() {
-            return self.send_local_agent_query(query, conversation_id, ctx);
+            return self.send_local_agent_query(query, conversation_id, is_queued_prompt, ctx);
         }
 
         let is_viewer = self
@@ -3760,7 +3760,7 @@ impl BlocklistAIController {
         ctx: &mut ModelContext<Self>,
     ) -> CancellationRoute {
         #[cfg(windows)]
-        if self.cancel_local_agent(conversation_id, reason) {
+        if self.cancel_local_agent(conversation_id, reason, ctx) {
             return CancellationRoute::ExternalHarness;
         }
 

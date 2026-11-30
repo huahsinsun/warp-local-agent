@@ -606,6 +606,9 @@ impl BlocklistAIStatusBar {
     /// If neither is found but the conversation is still in progress (e.g., a subagent is running),
     /// cancels the entire conversation's progress.
     fn cancel_active_request_or_action(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.stop_local_agent_turn(ctx) {
+            return;
+        }
         let Some(model) = self.active_exchange_model.as_ref() else {
             return;
         };
@@ -662,6 +665,26 @@ impl BlocklistAIStatusBar {
                 });
             }
         }
+    }
+
+    fn stop_local_agent_turn(&self, ctx: &mut ViewContext<Self>) -> bool {
+        let Some(conversation_id) = self
+            .active_exchange_model
+            .as_ref()
+            .and_then(|model| model.conversation(ctx))
+            .filter(|conversation| conversation.driver().is_local_agent())
+            .map(|conversation| conversation.id())
+        else {
+            return false;
+        };
+        self.controller.update(ctx, |controller, ctx| {
+            controller.cancel_conversation_progress(
+                conversation_id,
+                CancellationReason::ManuallyCancelled,
+                ctx,
+            );
+        });
+        true
     }
 
     /// Starts the periodic timer that updates the summarization UI while summarization is active.
@@ -856,28 +879,28 @@ impl BlocklistAIStatusBar {
                 shimmering_text_handle: &self.shimmering_text_handle,
                 model_in_use_name,
                 summarization_start_time: self.summarization_start_time,
-                auto_execute_button: (!model.request_type(app).is_passive_code_diff()).then_some(
-                    AutoExecuteButtonProps {
-                        button_handle: &self.state_handles.autoexecute_button,
-                        keystroke: self.autoexecute_keystroke.as_ref(),
-                        is_active: model
-                            .conversation(app)
-                            .map(|c| c.autoexecute_any_action())
-                            .unwrap_or(false),
-                        is_locked: is_in_cloud_context(&terminal_model),
-                    },
-                ),
-                queue_next_prompt_button: FeatureFlag::QueueSlashCommand.is_enabled().then_some(
-                    ButtonProps {
-                        button_handle: &self.state_handles.queue_next_prompt_button,
-                        keystroke: self.queue_next_prompt_keystroke.as_ref(),
-                        is_active: QueuedQueryModel::as_ref(app).is_queue_next_prompt_enabled(
-                            conversation.id(),
-                            active_block,
-                            app,
-                        ),
-                    },
-                ),
+                auto_execute_button: (!model.request_type(app).is_passive_code_diff()
+                    && !conversation.driver().is_local_agent())
+                .then_some(AutoExecuteButtonProps {
+                    button_handle: &self.state_handles.autoexecute_button,
+                    keystroke: self.autoexecute_keystroke.as_ref(),
+                    is_active: model
+                        .conversation(app)
+                        .map(|c| c.autoexecute_any_action())
+                        .unwrap_or(false),
+                    is_locked: is_in_cloud_context(&terminal_model),
+                }),
+                queue_next_prompt_button: (FeatureFlag::QueueSlashCommand.is_enabled()
+                    && !conversation.driver().is_local_agent())
+                .then_some(ButtonProps {
+                    button_handle: &self.state_handles.queue_next_prompt_button,
+                    keystroke: self.queue_next_prompt_keystroke.as_ref(),
+                    is_active: QueuedQueryModel::as_ref(app).is_queue_next_prompt_enabled(
+                        conversation.id(),
+                        active_block,
+                        app,
+                    ),
+                }),
                 stop_button: Some(ButtonProps {
                     button_handle: &self.state_handles.stop_button,
                     keystroke: self.stop_keystroke.as_ref(),
@@ -1481,7 +1504,9 @@ impl TypedActionView for BlocklistAIStatusBar {
                 });
             }
             BlocklistAIStatusBarAction::Stop => {
-                ctx.emit(BlocklistAIStatusBarEvent::Stop);
+                if !self.stop_local_agent_turn(ctx) {
+                    ctx.emit(BlocklistAIStatusBarEvent::Stop);
+                }
             }
             BlocklistAIStatusBarAction::ForceRefreshAgentView { block_id } => {
                 let block_id = block_id.clone();

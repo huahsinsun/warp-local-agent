@@ -4350,6 +4350,16 @@ impl Input {
         if QueuedQueryModel::as_ref(ctx).is_dispatch_blocked(conversation_id) {
             return;
         }
+        if BlocklistAIHistoryModel::as_ref(ctx)
+            .conversation(&conversation_id)
+            .is_some_and(|conversation| conversation.driver().is_local_agent())
+        {
+            self.ai_controller.update(ctx, |controller, ctx| {
+                controller.dispatch_queued_warp_agent_prompt(conversation_id, Some(query_id), ctx);
+            });
+            self.focus_input_box(ctx);
+            return;
+        }
         if QueuedQueryModel::as_ref(ctx)
             .queue(conversation_id)
             .iter()
@@ -6899,6 +6909,11 @@ impl Input {
                     app,
                 )
             });
+        let is_local_agent = self
+            .ai_context_model
+            .as_ref(app)
+            .selected_conversation(app)
+            .is_some_and(|conversation| conversation.driver().is_local_agent());
 
         match (
             input_model.input_type(),
@@ -6918,7 +6933,7 @@ impl Input {
                 {
                     let agent_name = conversation.agent_name().unwrap_or("child");
                     if conversation.status().is_in_progress() {
-                        if is_queue_next_prompt_enabled {
+                        if is_queue_next_prompt_enabled || is_local_agent {
                             return format!("Queue a follow up for the {agent_name} agent");
                         }
                         return format!("Steer the {agent_name} agent");
@@ -6936,7 +6951,7 @@ impl Input {
                     .selected_conversation_status_for_hint(app)
                 {
                     Some(status) if status.is_in_progress() => {
-                        if is_queue_next_prompt_enabled {
+                        if is_queue_next_prompt_enabled || is_local_agent {
                             if is_udi_enabled {
                                 AGENT_MODE_AI_ENABLED_QUEUE_HINT_TEXT_UDI.to_owned()
                             } else {
@@ -14538,6 +14553,9 @@ impl Input {
         let prompt = self.editor.as_ref(ctx).buffer_text(ctx);
         let prompt = prompt.trim();
         if prompt.is_empty() {
+            self.ai_controller.update(ctx, |controller, ctx| {
+                controller.dispatch_queued_warp_agent_prompt(id, None, ctx);
+            });
             return;
         }
         let sent = self.ai_controller.update(ctx, |controller, ctx| {
@@ -14551,7 +14569,10 @@ impl Input {
             .conversation(&id)
             .is_some_and(|conversation| conversation.status().is_in_progress())
         {
-            self.show_ephemeral_error_toast("Wait for the current turn or stop it first.", ctx);
+            self.show_ephemeral_error_toast(
+                "The agent is stopping. Send the prompt after it stops.",
+                ctx,
+            );
         } else {
             self.show_ephemeral_error_toast(
                 "Open a new Local Agent conversation to send this prompt.",
