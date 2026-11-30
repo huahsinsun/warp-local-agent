@@ -398,6 +398,7 @@ x11rb.workspace = true
 zbus.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
+async-process.workspace = true
 bytemuck.workspace = true
 windows = { workspace = true, features = [
     "Wdk_Foundation",

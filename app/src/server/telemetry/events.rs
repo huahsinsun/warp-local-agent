@@ -1077,6 +1077,8 @@ pub enum TelemetryAgentViewEntryOrigin {
 impl From<AgentViewEntryOrigin> for TelemetryAgentViewEntryOrigin {
     fn from(origin: AgentViewEntryOrigin) -> Self {
         match origin {
+            #[cfg(windows)]
+            AgentViewEntryOrigin::LocalAgent => Self::Keybinding,
             AgentViewEntryOrigin::Input {
                 was_prompt_autodetected,
             } => Self::Input {

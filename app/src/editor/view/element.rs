@@ -184,6 +184,7 @@ impl From<super::RemoteDrawableSelectionData> for RemoteDrawableSelectionData {
 /// Element that represents a text editor.
 pub struct EditorElement {
     view_snapshot: ViewSnapshot,
+    is_password: bool,
     scroll_state: ScrollState,
     layout: Option<LayoutState>,
     paint: Option<PaintState>,
@@ -216,6 +217,7 @@ impl EditorElement {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         view_snapshot: ViewSnapshot,
+        is_password: bool,
         scroll_state: ScrollState,
         mouse_state: CommandXRayMouseStateHandle,
         soft_wrap: bool,
@@ -240,6 +242,7 @@ impl EditorElement {
 
         Self {
             view_snapshot,
+            is_password,
             scroll_state,
             layout: None,
             paint: None,
@@ -614,10 +617,11 @@ impl EditorElement {
 
     fn typed_characters(&self, chars: &str, ctx: &mut EventContext) -> bool {
         if self.view_snapshot.is_focused {
+            let input = UserInput::new_with_sensitivity(chars, self.is_password);
             if self.vim_mode.is_some() {
-                ctx.dispatch_typed_action(EditorAction::VimUserInsert(UserInput::new(chars)));
+                ctx.dispatch_typed_action(EditorAction::VimUserInsert(input));
             } else {
-                ctx.dispatch_typed_action(EditorAction::UserInsert(UserInput::new(chars)));
+                ctx.dispatch_typed_action(EditorAction::UserInsert(input));
             }
 
             return true;
@@ -633,7 +637,7 @@ impl EditorElement {
     ) -> bool {
         if self.view_snapshot.is_focused {
             ctx.dispatch_typed_action(EditorAction::SetMarkedText {
-                marked_text: UserInput::new(marked_text),
+                marked_text: UserInput::new_with_sensitivity(marked_text, self.is_password),
                 selected_range: selected_range.clone(),
             });
             return true;

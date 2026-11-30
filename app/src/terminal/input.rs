@@ -3572,6 +3572,22 @@ impl Input {
                     ctx.notify();
                 }
             }
+            #[cfg(windows)]
+            BlocklistAIControllerEvent::LocalAgentRetryPrompt {
+                conversation_id,
+                prompt,
+            } => {
+                if me
+                    .agent_view_controller
+                    .as_ref(ctx)
+                    .agent_view_state()
+                    .active_conversation_id()
+                    == Some(*conversation_id)
+                    && me.editor.as_ref(ctx).buffer_text(ctx).is_empty()
+                {
+                    me.replace_buffer_content(prompt, ctx);
+                }
+            }
             BlocklistAIControllerEvent::ExportConversationToFile {
                 #[cfg_attr(target_family = "wasm", allow(unused))]
                 filename,
@@ -4590,6 +4606,11 @@ impl Input {
         zero_state_prompt_suggestion_type: Option<ZeroStatePromptSuggestionType>,
         ctx: &mut ViewContext<Self>,
     ) {
+        #[cfg(windows)]
+        if crate::ai::local_agent::is_enabled() {
+            self.submit_local_agent_input(ctx);
+            return;
+        }
         if !self.maybe_route_ai_query_to_remote_target(ctx) {
             self.submit_ai_query_local(zero_state_prompt_suggestion_type, ctx);
         }
@@ -14000,6 +14021,15 @@ impl Input {
 
         ctx.emit(Event::Enter);
 
+        #[cfg(windows)]
+        if crate::ai::local_agent::is_enabled()
+            && self.agent_view_controller.as_ref(ctx).is_active()
+            && self.ai_input_model.as_ref(ctx).is_ai_input_enabled()
+        {
+            self.submit_local_agent_input(ctx);
+            return;
+        }
+
         if self
             .suggestions_mode_model
             .as_ref(ctx)
@@ -14379,6 +14409,11 @@ impl Input {
     }
 
     fn input_cmd_enter(&mut self, ctx: &mut ViewContext<Self>) {
+        #[cfg(windows)]
+        if crate::ai::local_agent::is_enabled() {
+            self.open_local_agent(ctx);
+            return;
+        }
         // NaturalLanguageCommandSearch has its own `cmd+enter` behaviour, not expected to execute here
         let mode = self.suggestions_mode_model.as_ref(ctx).mode().clone();
         match &mode {
@@ -14472,6 +14507,56 @@ impl Input {
 
                 ctx.emit(Event::UnhandledCmdEnter)
             }
+        }
+    }
+
+    #[cfg(windows)]
+    fn open_local_agent(&mut self, ctx: &mut ViewContext<Self>) {
+        let prompt = self.editor.as_ref(ctx).buffer_text(ctx);
+        let prompt = prompt.trim();
+        if !prompt.is_empty() && self.agent_view_controller.as_ref(ctx).is_active() {
+            self.submit_local_agent_input(ctx);
+            return;
+        }
+        ctx.emit(Event::EnterAgentView {
+            initial_prompt: (!prompt.is_empty()).then(|| prompt.to_owned()),
+            conversation_id: None,
+            origin: AgentViewEntryOrigin::LocalAgent,
+        });
+    }
+
+    #[cfg(windows)]
+    fn submit_local_agent_input(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(id) = self
+            .agent_view_controller
+            .as_ref(ctx)
+            .agent_view_state()
+            .active_conversation_id()
+        else {
+            return;
+        };
+        let prompt = self.editor.as_ref(ctx).buffer_text(ctx);
+        let prompt = prompt.trim();
+        if prompt.is_empty() {
+            return;
+        }
+        let sent = self.ai_controller.update(ctx, |controller, ctx| {
+            controller.send_user_query_in_conversation(prompt.to_owned(), id, None, ctx)
+        });
+        if sent {
+            self.ai_input_model
+                .update(ctx, |model, ctx| model.handle_input_buffer_submitted(ctx));
+            ctx.emit(Event::ExecuteAIQuery);
+        } else if BlocklistAIHistoryModel::as_ref(ctx)
+            .conversation(&id)
+            .is_some_and(|conversation| conversation.status().is_in_progress())
+        {
+            self.show_ephemeral_error_toast("Wait for the current turn or stop it first.", ctx);
+        } else {
+            self.show_ephemeral_error_toast(
+                "Open a new Local Agent conversation to send this prompt.",
+                ctx,
+            );
         }
     }
 
@@ -16940,6 +17025,11 @@ impl TypedActionView for Input {
                 self.select_slash_command(command, SlashCommandTrigger::keybinding(), ctx);
             }
             InputAction::StartNewAgentConversation { origin } => {
+                #[cfg(windows)]
+                if crate::ai::local_agent::is_enabled() {
+                    self.open_local_agent(ctx);
+                    return;
+                }
                 // Block starting a new conversation if the agent is in control of a long-running command
                 if !self
                     .ai_context_model

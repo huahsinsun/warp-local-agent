@@ -42,6 +42,8 @@ mod sync_inputs;
 mod typeahead;
 mod video_recording;
 mod websockets;
+#[cfg(windows)]
+mod windows_local_agent;
 mod workflows;
 mod workspace;
 
@@ -208,6 +210,8 @@ use warpui_core::{
     AssetProvider, Event, SingletonEntity, UpdateView, ViewHandle, async_assert, async_assert_eq,
 };
 pub use websockets::*;
+#[cfg(windows)]
+pub use windows_local_agent::*;
 pub use workflows::*;
 pub use workspace::*;
 

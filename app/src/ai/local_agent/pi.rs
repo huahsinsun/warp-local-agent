@@ -1,0 +1,383 @@
+use std::env;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use async_process::{Child, ChildStdin, ChildStdout};
+use command::r#async::{Command, JobGuard};
+use futures::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use reqwest::header::HeaderValue;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::time;
+use version_compare::Cmp;
+
+use super::proxy::ModelProxy;
+use super::{ExecutionBinding, ModelConfig, Problem};
+
+const PROVIDER: &str = "warp-local";
+const RPC_TIMEOUT: Duration = Duration::from_secs(12);
+
+pub(crate) enum PiEvent {
+    Text { block: u64, delta: String },
+    AssistantMessageEnded,
+}
+
+pub(crate) struct Pi {
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    child: Child,
+    job: JobGuard,
+    proxy: ModelProxy,
+    _profile: TempDir,
+    request_number: u64,
+}
+
+impl Pi {
+    pub async fn start(
+        binding: ExecutionBinding,
+        session: String,
+        config: ModelConfig,
+        authorization: Option<HeaderValue>,
+    ) -> Result<Self, Problem> {
+        if !binding.cwd.is_dir() {
+            return Err(Problem::WorkingDirectoryUnavailable);
+        }
+        let launch = WindowsPi::find(&binding.path)?;
+        let root = warp_core::paths::state_dir().join("local-agent");
+        let profiles_dir = root.join("profiles").join("windows");
+        let session_dir = root.join("sessions").join("windows").join(session);
+        std::fs::create_dir_all(&profiles_dir).map_err(|_| Problem::SettingsUnavailable)?;
+        std::fs::create_dir_all(&session_dir).map_err(|_| Problem::SettingsUnavailable)?;
+        let profile =
+            tempfile::tempdir_in(&profiles_dir).map_err(|_| Problem::SettingsUnavailable)?;
+        launch.verify_version(&binding, profile.path()).await?;
+
+        let proxy = ModelProxy::start(&config, authorization).await?;
+        let models = json!({
+            "providers": {
+                PROVIDER: {
+                    "baseUrl": proxy.base_url,
+                    "apiKey": proxy.token,
+                    "api": "openai-completions",
+                    "models": [{
+                        "id": config.model,
+                        "name": config.model,
+                        "reasoning": false,
+                        "contextWindow": 262144,
+                        "maxTokens": 4096,
+                    }],
+                },
+            },
+        });
+        std::fs::write(profile.path().join("models.json"), models.to_string())
+            .map_err(|_| Problem::SettingsUnavailable)?;
+
+        let session_file = existing_session(&session_dir)?;
+        let mut command = launch.command(&binding.path, profile.path(), &binding.cwd, true);
+        command
+            .args([
+                "--mode",
+                "rpc",
+                "--no-approve",
+                "--no-extensions",
+                "--no-mcp",
+                "--no-skills",
+                "--no-prompt-templates",
+                "--provider",
+                PROVIDER,
+                "--model",
+                &config.model,
+                "--tools",
+                "read,powershell,edit,write",
+                "--session-dir",
+            ])
+            .arg(&session_dir);
+        if let Some(session_file) = session_file {
+            command.arg("--session").arg(session_file);
+        }
+        let (mut child, job) = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn_in_job()
+            .map_err(|_| Problem::PiIncompatible)?;
+        let input = child.stdin.take().ok_or(Problem::PiIncompatible)?;
+        let output = child.stdout.take().ok_or(Problem::PiIncompatible)?;
+        let mut pi = Self {
+            input,
+            output: BufReader::new(output),
+            child,
+            job,
+            proxy,
+            _profile: profile,
+            request_number: 0,
+        };
+        time::timeout(RPC_TIMEOUT, pi.initialize(&config.model))
+            .await
+            .map_err(|_| Problem::PiIncompatible)?
+            .map_err(|_| Problem::PiIncompatible)?;
+        Ok(pi)
+    }
+
+    async fn initialize(&mut self, model: &str) -> Result<(), Problem> {
+        let state = self.call("get_state", json!({})).await?;
+        let model_state = &state["model"];
+        if model_state["provider"] != PROVIDER
+            || model_state["id"] != model
+            || model_state["baseUrl"] != self.proxy.base_url
+            || model_state["api"] != "openai-completions"
+        {
+            return Err(Problem::PiIncompatible);
+        }
+        self.call("set_auto_retry", json!({"enabled": false}))
+            .await?;
+        self.call("set_auto_compaction", json!({"enabled": false}))
+            .await?;
+        self.call("clear_queue", json!({})).await?;
+        Ok(())
+    }
+
+    pub async fn prompt<F>(
+        &mut self,
+        message: String,
+        mut emit: impl FnMut(PiEvent) -> F,
+    ) -> Result<(), Problem>
+    where
+        F: Future<Output = Result<(), Problem>>,
+    {
+        self.proxy.take_failure();
+        let id = self
+            .write_command("prompt", json!({"message": message}))
+            .await?;
+        let mut accepted = false;
+        let mut settled = false;
+        let mut interrupted = false;
+        let acceptance_deadline = time::Instant::now() + RPC_TIMEOUT;
+        while !accepted || !settled {
+            let response = if accepted {
+                self.read_event().await?
+            } else {
+                time::timeout_at(acceptance_deadline, self.read_event())
+                    .await
+                    .map_err(|_| Problem::PiIncompatible)??
+            };
+            match response["type"].as_str() {
+                Some("response") if response["id"] == id => {
+                    if response["success"] != true {
+                        return Err(Problem::PiInterrupted);
+                    }
+                    match response["data"]["disposition"].as_str() {
+                        Some("started") => accepted = true,
+                        Some("handled") => return Ok(()),
+                        _ => return Err(Problem::PiIncompatible),
+                    }
+                }
+                Some("message_update") => {
+                    let update = &response["assistantMessageEvent"];
+                    if update["type"] == "text_delta"
+                        && let Some(block) = update["contentIndex"].as_u64()
+                        && let Some(delta) = update["delta"].as_str()
+                        && !delta.is_empty()
+                    {
+                        emit(PiEvent::Text {
+                            block,
+                            delta: delta.to_owned(),
+                        })
+                        .await?;
+                    }
+                }
+                Some("message_end") if response["message"]["role"] == "assistant" => {
+                    interrupted |= matches!(
+                        response["message"]["stopReason"].as_str(),
+                        Some("error" | "aborted")
+                    );
+                    emit(PiEvent::AssistantMessageEnded).await?;
+                }
+                Some("agent_settled") => {
+                    interrupted |= response["aborted"] == true;
+                    settled = true;
+                }
+                _ => {}
+            }
+        }
+        if let Some(problem) = self.proxy.take_failure() {
+            return Err(problem);
+        }
+        if interrupted {
+            return Err(Problem::PiInterrupted);
+        }
+        Ok(())
+    }
+
+    pub async fn stop(mut self) -> bool {
+        self.job.terminate();
+        time::timeout(Duration::from_secs(2), async {
+            let _ = self.child.status().await;
+            while self.job.is_alive() {
+                time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+
+    async fn call(&mut self, command: &str, arguments: Value) -> Result<Value, Problem> {
+        let id = self.write_command(command, arguments).await?;
+        loop {
+            let event = self.read_event().await?;
+            if event["type"] == "response" && event["id"] == id {
+                return if event["success"] == true {
+                    Ok(event["data"].clone())
+                } else {
+                    Err(Problem::PiIncompatible)
+                };
+            }
+        }
+    }
+
+    async fn write_command(
+        &mut self,
+        command: &str,
+        mut arguments: Value,
+    ) -> Result<String, Problem> {
+        self.request_number += 1;
+        let id = self.request_number.to_string();
+        arguments["id"] = json!(id);
+        arguments["type"] = json!(command);
+        let line = format!("{arguments}\n");
+        self.input
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|_| Problem::PiInterrupted)?;
+        self.input
+            .flush()
+            .await
+            .map_err(|_| Problem::PiInterrupted)?;
+        Ok(id)
+    }
+
+    async fn read_event(&mut self) -> Result<Value, Problem> {
+        let mut line = String::new();
+        if self
+            .output
+            .read_line(&mut line)
+            .await
+            .map_err(|_| Problem::PiInterrupted)?
+            == 0
+        {
+            return Err(self.proxy.take_failure().unwrap_or(Problem::PiInterrupted));
+        }
+        serde_json::from_str(&line).map_err(|_| Problem::PiInterrupted)
+    }
+}
+
+fn existing_session(directory: &Path) -> Result<Option<PathBuf>, Problem> {
+    let files = std::fs::read_dir(directory).map_err(|_| Problem::SessionUnavailable)?;
+    let mut session = None;
+    for file in files {
+        let file = file.map_err(|_| Problem::SessionUnavailable)?;
+        let path = file.path();
+        if path.extension() == Some(OsStr::new("jsonl")) {
+            if session.is_some() || !file.file_type().is_ok_and(|kind| kind.is_file()) {
+                return Err(Problem::SessionUnavailable);
+            }
+            session = Some(path);
+        }
+    }
+    Ok(session)
+}
+
+struct WindowsPi {
+    executable: PathBuf,
+    entrypoint: Option<PathBuf>,
+}
+
+impl WindowsPi {
+    fn find(path: &str) -> Result<Self, Problem> {
+        for prefix in env::split_paths(path).filter(|path| path.is_absolute()) {
+            let exe = prefix.join("pi.exe");
+            if exe.is_file() {
+                return Ok(Self {
+                    executable: exe,
+                    entrypoint: None,
+                });
+            }
+            if prefix.join("pi.cmd").is_file() {
+                return Self::from_npm(&prefix, path).ok_or(Problem::PiIncompatible);
+            }
+        }
+        Err(Problem::PiMissing)
+    }
+
+    /// npm's cmd shim requires shell parsing. Run its installed Node entrypoint with argv.
+    fn from_npm(prefix: &Path, path: &str) -> Option<Self> {
+        let package = prefix
+            .join("node_modules")
+            .join("@earendil-works")
+            .join("pi-coding-agent");
+        let manifest = std::fs::read(package.join("package.json")).ok()?;
+        let manifest: Value = serde_json::from_slice(&manifest).ok()?;
+        if manifest["name"] != "@earendil-works/pi-coding-agent" {
+            return None;
+        }
+        let entrypoint = dunce::canonicalize(package.join(manifest["bin"]["pi"].as_str()?)).ok()?;
+        let package = dunce::canonicalize(package).ok()?;
+        if !entrypoint.starts_with(package) || !entrypoint.is_file() {
+            return None;
+        }
+        let executable = std::iter::once(prefix.to_path_buf())
+            .chain(env::split_paths(OsStr::new(path)))
+            .filter(|path| path.is_absolute())
+            .map(|path| path.join("node.exe"))
+            .find(|path| path.is_file())?;
+        Some(Self {
+            executable,
+            entrypoint: Some(entrypoint),
+        })
+    }
+
+    async fn verify_version(
+        &self,
+        binding: &ExecutionBinding,
+        profile: &Path,
+    ) -> Result<(), Problem> {
+        let mut command = self.command(&binding.path, profile, profile, false);
+        let output = time::timeout(RPC_TIMEOUT, command.arg("--version").output())
+            .await
+            .map_err(|_| Problem::PiIncompatible)?
+            .map_err(|_| Problem::PiIncompatible)?;
+        let version = String::from_utf8_lossy(&output.stdout);
+        if !output.status.success()
+            || !matches!(
+                version_compare::compare(version.trim(), "1.6.0"),
+                Ok(Cmp::Eq | Cmp::Gt)
+            )
+        {
+            return Err(Problem::PiIncompatible);
+        }
+        Ok(())
+    }
+
+    fn command(&self, path: &str, profile: &Path, cwd: &Path, in_job: bool) -> Command {
+        let mut command = if in_job {
+            Command::new_in_job(&self.executable)
+        } else {
+            Command::new(&self.executable)
+        };
+        if let Some(entrypoint) = &self.entrypoint {
+            command.arg(entrypoint);
+        }
+        command
+            .current_dir(cwd)
+            .env("PATH", path)
+            .env("PI_CODING_AGENT_DIR", profile)
+            .env("PI_OFFLINE", "1")
+            .env("NO_PROXY", "127.0.0.1")
+            .env_remove("NODE_OPTIONS")
+            .env_remove("NODE_USE_ENV_PROXY")
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        command
+    }
+}

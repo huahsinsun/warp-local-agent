@@ -7,6 +7,8 @@
 #[cfg_attr(target_family = "wasm", allow(dead_code))]
 pub(crate) mod external_harness;
 pub mod input_context;
+#[cfg(windows)]
+mod local_agent;
 mod pending_response_streams;
 pub mod response_stream;
 pub(super) mod shared_session;
@@ -199,6 +201,12 @@ pub enum BlocklistAIControllerEvent {
         conversation_id: AIConversationId,
     },
 
+    #[cfg(windows)]
+    LocalAgentRetryPrompt {
+        conversation_id: AIConversationId,
+        prompt: String,
+    },
+
     /// Emitted when the export-to-file slash command is executed.
     ExportConversationToFile {
         filename: Option<String>,
@@ -366,6 +374,8 @@ pub struct BlocklistAIController {
     /// harness driving it instead of interrupting the terminal.
     external_harness_cancel_sink:
         Option<async_channel::Sender<external_harness::ExternalHarnessCancel>>,
+    #[cfg(windows)]
+    local_agent_sessions: HashMap<AIConversationId, local_agent::LocalAgentSession>,
 
     /// Ambient agent task ID attached to this controller. This is a property of the controller, and not an individual
     /// conversation, because the ambient agent task driver owns the entire Warp window working on a task, and any
@@ -799,6 +809,8 @@ impl BlocklistAIController {
             native_prompt_conversation_id: None,
             external_harness_prompt_sink: None,
             external_harness_cancel_sink: None,
+            #[cfg(windows)]
+            local_agent_sessions: HashMap::new(),
             ambient_agent_task_id: None,
             attachments_download_dir: None,
             pending_auto_resume_handles: HashMap::new(),
@@ -1451,6 +1463,13 @@ impl BlocklistAIController {
         additional_attachments: HashMap<String, AIAgentAttachment>,
         ctx: &mut ModelContext<Self>,
     ) {
+        #[cfg(windows)]
+        if crate::ai::local_agent::is_enabled() {
+            let conversation_id = self.start_new_conversation_for_request(ctx).id();
+            self.send_local_agent_query(query, conversation_id, ctx);
+            return;
+        }
+
         let participant_id = participant_id.or_else(|| self.get_sharer_participant_id());
         let running_command = {
             let terminal_model = self.terminal_model.lock();
@@ -1651,6 +1670,11 @@ impl BlocklistAIController {
         base: Option<BaseUserQuery>,
         ctx: &mut ModelContext<Self>,
     ) -> bool {
+        #[cfg(windows)]
+        if crate::ai::local_agent::is_enabled() {
+            return self.send_local_agent_query(query, conversation_id, ctx);
+        }
+
         let is_viewer = self
             .terminal_model
             .lock()
@@ -3735,6 +3759,11 @@ impl BlocklistAIController {
         reason: CancellationReason,
         ctx: &mut ModelContext<Self>,
     ) -> CancellationRoute {
+        #[cfg(windows)]
+        if self.cancel_local_agent(conversation_id, reason) {
+            return CancellationRoute::ExternalHarness;
+        }
+
         self.commands_interrupted_for_injection
             .remove(&conversation_id);
         // Restore the user's keyboard focus if a background computer-use session is still active
@@ -4004,7 +4033,12 @@ impl BlocklistAIController {
         did_input_contain_user_query: Option<bool>,
         ctx: &mut ModelContext<Self>,
     ) {
-        self.tee_response_event_to_viewers(&event, conversation_id, ctx);
+        let is_local_agent = BlocklistAIHistoryModel::as_ref(ctx)
+            .conversation(&conversation_id)
+            .is_some_and(|conversation| conversation.driver().is_local_agent());
+        if !is_local_agent {
+            self.tee_response_event_to_viewers(&event, conversation_id, ctx);
+        }
         let Some(event) = event.r#type else {
             return;
         };
@@ -4052,8 +4086,11 @@ impl BlocklistAIController {
             }
             warp_multi_agent_api::response_event::Type::ClientActions(actions) => {
                 let client_actions = actions.actions;
-                let hook_observations =
-                    hooks::stream::collect_observations(&client_actions, conversation_id, ctx);
+                let hook_observations = if is_local_agent {
+                    Vec::new()
+                } else {
+                    hooks::stream::collect_observations(&client_actions, conversation_id, ctx)
+                };
                 let skill_path_origin =
                     SessionContext::from_session(self.active_session.as_ref(ctx), ctx)
                         .skill_path_origin();

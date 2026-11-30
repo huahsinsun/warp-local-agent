@@ -1124,6 +1124,16 @@ pub fn init(app: &mut AppContext) {
 fn register_input_mode_bindings(app: &mut AppContext) {
     use warpui::keymap::macros::*;
 
+    #[cfg(windows)]
+    app.register_fixed_bindings([FixedBinding::new(
+        "ctrl-shift-enter",
+        TerminalAction::StartNewAgentConversation {
+            origin: AgentViewEntryOrigin::LocalAgent,
+        },
+        id!("Terminal") & !id!("Input") & !id!("LongRunningCommand") & !id!("AltScreen"),
+    )
+    .with_enabled(crate::ai::local_agent::is_enabled)]);
+
     // A context predicate that matches when the input mode bindings are
     // available for use. Disabled when a CLI agent session is active — the
     // Warp agent should not be tagged into a CLI agent's command, and the

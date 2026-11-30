@@ -289,6 +289,16 @@ impl BlocklistAIController {
         run_id: Option<String>,
         ctx: &mut ModelContext<Self>,
     ) -> Result<ExternalHarnessTurn, UpdateHistoryError> {
+        self.begin_harness_turn(conversation_id, run_id, None, ctx)
+    }
+
+    pub(super) fn begin_harness_turn(
+        &mut self,
+        conversation_id: AIConversationId,
+        run_id: Option<String>,
+        local_request: Option<RequestInput>,
+        ctx: &mut ModelContext<Self>,
+    ) -> Result<ExternalHarnessTurn, UpdateHistoryError> {
         let history = BlocklistAIHistoryModel::handle(ctx);
         let (conversation_token, root_task_id) = {
             let conversation = history
@@ -311,21 +321,27 @@ impl BlocklistAIController {
         };
         let stream_id = ResponseStreamId::for_shared_session(&init);
 
-        let scope = ResolvedTeamScope::from_scope(&self.team_context(ctx));
-        let request_input = RequestInput::for_task(
-            vec![],
-            root_task_id,
-            &self.active_session,
-            self.get_current_response_initiator(),
-            conversation_id,
-            self.terminal_surface_id,
-            &scope,
-            ctx,
-        );
+        let driver = if local_request.is_some() {
+            ConversationDriver::LocalAgent
+        } else {
+            ConversationDriver::ExternalHarness
+        };
+        let request_input = local_request.unwrap_or_else(|| {
+            let scope = ResolvedTeamScope::from_scope(&self.team_context(ctx));
+            RequestInput::for_task(
+                vec![],
+                root_task_id,
+                &self.active_session,
+                self.get_current_response_initiator(),
+                conversation_id,
+                self.terminal_surface_id,
+                &scope,
+                ctx,
+            )
+        });
         let terminal_surface_id = self.terminal_surface_id;
         history.update(ctx, |history, ctx| {
-            history
-                .set_driver_for_conversation(conversation_id, ConversationDriver::ExternalHarness);
+            history.set_driver_for_conversation(conversation_id, driver);
             history.update_conversation_for_new_request_input(
                 request_input,
                 stream_id.clone(),

@@ -5,6 +5,10 @@
 //! Enterprise, custom endpoints, custom routers) and the miscellaneous
 //! agent display settings.
 
+#[cfg(windows)]
+#[path = "local_agent_settings.rs"]
+mod local_agent_settings;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Not;
@@ -2286,6 +2290,13 @@ impl WarpAgentPageView {
     }
 
     fn build_page(ctx: &mut ViewContext<Self>) -> PageType<Self> {
+        #[cfg(windows)]
+        if crate::ai::local_agent::is_enabled() {
+            return PageType::new_uncategorized(
+                vec![Box::new(local_agent_settings::LocalModelWidget::new(ctx))],
+                Some(PageTitle::new("Local Agent")),
+            );
+        }
         let ai_settings = AISettings::as_ref(ctx);
 
         let mut categories: Vec<Category<Self>> = Vec::new();
@@ -3190,6 +3201,10 @@ impl SettingsPageMeta for WarpAgentPageView {
     }
 
     fn should_render(&self, _ctx: &AppContext) -> bool {
+        #[cfg(windows)]
+        if crate::ai::local_agent::is_enabled() {
+            return true;
+        }
         FeatureFlag::AgentMode.is_enabled()
     }
 

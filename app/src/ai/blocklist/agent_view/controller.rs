@@ -104,6 +104,8 @@ pub enum AgentViewEntryOrigin {
     Input {
         was_prompt_autodetected: bool,
     },
+    #[cfg(windows)]
+    LocalAgent,
     PromptChip,
     /// Entered agent view by selecting a conversation (e.g. selector).
     ConversationSelector,
@@ -217,6 +219,8 @@ impl AgentViewEntryOrigin {
 
     pub fn should_autotrigger_request(&self) -> AutoTriggerBehavior {
         match self {
+            #[cfg(windows)]
+            AgentViewEntryOrigin::LocalAgent => AutoTriggerBehavior::Always,
             AgentViewEntryOrigin::Input {
                 was_prompt_autodetected,
             } if *was_prompt_autodetected => AutoTriggerBehavior::Always,

@@ -8509,6 +8509,7 @@ impl TypedActionView for EditorView {
         ctx: &mut ViewContext<Self>,
     ) -> ActionAccessibilityContent {
         match action {
+            EditorAction::UserInsert(_) if self.is_password => ActionAccessibilityContent::Empty,
             EditorAction::UserInsert(text) => ActionAccessibilityContent::Custom(
                 AccessibilityContent::new_without_help(text.to_string(), WarpA11yRole::UserAction),
             ),
@@ -8768,6 +8769,7 @@ impl View for EditorView {
 
         let editor_element = EditorElement::new(
             view_snapshot,
+            self.is_password,
             scroll_state,
             self.command_x_ray_mouse_handle.clone(),
             self.soft_wrap,

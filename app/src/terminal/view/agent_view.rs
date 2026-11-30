@@ -247,6 +247,14 @@ impl TerminalView {
             controller.try_enter_agent_view(conversation_id, origin.clone(), ctx)
         })?;
 
+        #[cfg(windows)]
+        if origin == AgentViewEntryOrigin::LocalAgent {
+            self.ai_controller.update(ctx, |controller, ctx| {
+                controller.bind_local_agent_conversation(conversation_id, ctx);
+            });
+            self.set_ai_input_mode_with_query(None, ctx);
+        }
+
         // Associate pending context blocks with the new conversation so they remain
         // visible in the agent view. This must happen after the conversation is created
         // but before any re-filtering of pending context block IDs occurs.
