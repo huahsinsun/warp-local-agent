@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::path::PathBuf;
 
 pub(crate) use config::{CredentialChange, ModelConfig, ModelEnvironment};
-pub(crate) use pi::{Pi, PiEvent};
+pub(crate) use pi::{Pi, PiEvent, PiToolResult};
 use serde::{Deserialize, Serialize};
 use warp_core::channel::ChannelState;
 use warpui::{AppContext, SingletonEntity as _};

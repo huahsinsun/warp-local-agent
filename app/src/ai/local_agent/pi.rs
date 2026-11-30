@@ -23,15 +23,100 @@ use super::{ExecutionBinding, ModelConfig, Problem};
 const PROVIDER: &str = "warp-local";
 const RPC_TIMEOUT: Duration = Duration::from_secs(12);
 const SESSION_FILE: &str = "history.jsonl";
+const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) enum PiEvent {
     Text { block: u64, delta: String },
+    AssistantMessageStarted,
     AssistantMessageEnded,
+    ToolStarted {
+        id: String,
+        name: String,
+        args: Value,
+    },
+    ToolUpdated {
+        id: String,
+        output: String,
+    },
+    ToolFinished {
+        id: String,
+        result: PiToolResult,
+    },
+}
+
+pub(crate) struct PiToolResult {
+    pub output: String,
+    pub exit_code: Option<i32>,
+    pub diff: Option<String>,
+    pub is_error: bool,
+}
+
+impl PiEvent {
+    fn from_rpc(record: &Value) -> Option<Self> {
+        match record["type"].as_str()? {
+            "message_update" => {
+                let update = &record["assistantMessageEvent"];
+                let delta = update["delta"].as_str()?;
+                (update["type"] == "text_delta" && !delta.is_empty()).then_some(Self::Text {
+                    block: update["contentIndex"].as_u64()?,
+                    delta: delta.to_owned(),
+                })
+            }
+            "message_start" if record["message"]["role"] == "assistant" => {
+                Some(Self::AssistantMessageStarted)
+            }
+            "message_end" if record["message"]["role"] == "assistant" => {
+                Some(Self::AssistantMessageEnded)
+            }
+            "tool_execution_start" => Some(Self::ToolStarted {
+                id: record["toolCallId"].as_str()?.to_owned(),
+                name: record["toolName"].as_str()?.to_owned(),
+                args: record["args"].clone(),
+            }),
+            "tool_execution_update" => Some(Self::ToolUpdated {
+                id: record["toolCallId"].as_str()?.to_owned(),
+                output: tool_output(&record["partialResult"]),
+            }),
+            "tool_execution_end" => {
+                let result = &record["result"];
+                Some(Self::ToolFinished {
+                    id: record["toolCallId"].as_str()?.to_owned(),
+                    result: PiToolResult {
+                        output: tool_output(result),
+                        exit_code: result["structuredContent"]["exit_code"]
+                            .as_i64()
+                            .and_then(|code| i32::try_from(code).ok()),
+                        diff: result["details"]["patch"]
+                            .as_str()
+                            .or_else(|| result["details"]["diff"].as_str())
+                            .map(str::to_owned),
+                        is_error: record["isError"].as_bool()?,
+                    },
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+fn tool_output(result: &Value) -> String {
+    result["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|part| match part["type"].as_str() {
+            Some("text") => part["text"].as_str(),
+            Some("image") => Some("Pi returned an image."),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub(crate) struct Pi {
     input: ChildStdin,
     output: BufReader<ChildStdout>,
+    rpc_line: Vec<u8>,
     child: Child,
     job: JobGuard,
     guest_scope: Option<GuestProcessScope>,
@@ -40,6 +125,7 @@ pub(crate) struct Pi {
     _session_lock: Option<File>,
     session_id: Uuid,
     request_number: u64,
+    prompt_active: bool,
 }
 
 impl Pi {
@@ -96,6 +182,7 @@ impl Pi {
         let mut pi = Self {
             input,
             output: BufReader::new(output),
+            rpc_line: Vec::new(),
             child,
             job,
             guest_scope,
@@ -104,6 +191,7 @@ impl Pi {
             _session_lock: session_lock,
             session_id: Uuid::nil(),
             request_number: 0,
+            prompt_active: false,
         };
         let result = time::timeout(RPC_TIMEOUT, async {
             if let ExecutionBinding::Wsl(binding) = &binding
@@ -121,8 +209,11 @@ impl Pi {
                 })
         }).await.unwrap_or_else(|_| Err(pi.incompatible()));
         if let Err(problem) = result {
-            pi.stop().await;
-            return Err(problem);
+            return Err(if pi.terminate().await {
+                problem
+            } else {
+                Problem::StopUnconfirmed
+            });
         }
         Ok(pi)
     }
@@ -176,6 +267,7 @@ impl Pi {
         F: Future<Output = Result<(), Problem>>,
     {
         self.proxy.take_failure();
+        self.prompt_active = true;
         let id = self
             .write_command("prompt", json!({"message": message}))
             .await?;
@@ -194,26 +286,16 @@ impl Pi {
             match response["type"].as_str() {
                 Some("response") if response["id"] == id => {
                     if response["success"] != true {
+                        self.prompt_active = false;
                         return Err(Problem::PiInterrupted);
                     }
                     match response["data"]["disposition"].as_str() {
                         Some("started") => accepted = true,
-                        Some("handled") => return Ok(()),
+                        Some("handled") => {
+                            self.prompt_active = false;
+                            return Ok(());
+                        }
                         _ => return Err(Problem::PiIncompatible),
-                    }
-                }
-                Some("message_update") => {
-                    let update = &response["assistantMessageEvent"];
-                    if update["type"] == "text_delta"
-                        && let Some(block) = update["contentIndex"].as_u64()
-                        && let Some(delta) = update["delta"].as_str()
-                        && !delta.is_empty()
-                    {
-                        emit(PiEvent::Text {
-                            block,
-                            delta: delta.to_owned(),
-                        })
-                        .await?;
                     }
                 }
                 Some("message_end") if response["message"]["role"] == "assistant" => {
@@ -221,13 +303,15 @@ impl Pi {
                         response["message"]["stopReason"].as_str(),
                         Some("error" | "aborted")
                     );
-                    emit(PiEvent::AssistantMessageEnded).await?;
                 }
                 Some("agent_settled") => {
                     interrupted |= response["aborted"] == true;
                     settled = true;
                 }
                 _ => {}
+            }
+            if let Some(event) = PiEvent::from_rpc(&response) {
+                emit(event).await?;
             }
         }
         if let Some(problem) = self.proxy.take_failure() {
@@ -239,13 +323,34 @@ impl Pi {
         Ok(())
     }
 
-    pub async fn stop(mut self) -> bool {
+    pub async fn stop<F>(mut self, mut emit: impl FnMut(PiEvent) -> F) -> bool
+    where
+        F: Future<Output = Result<(), Problem>>,
+    {
+        self.proxy.cancel();
+        if self.prompt_active {
+            let _ = time::timeout(STOP_TIMEOUT, async {
+                self.call_with_events("clear_queue", json!({}), &mut emit).await?;
+                self.call_with_events("abort", json!({}), &mut emit).await?;
+                while self.prompt_active {
+                    if let Some(event) = PiEvent::from_rpc(&self.read_event().await?) {
+                        emit(event).await?;
+                    }
+                }
+                Ok::<_, Problem>(())
+            }).await;
+        }
+        self.terminate().await
+    }
+
+    pub async fn terminate(mut self) -> bool {
+        self.proxy.cancel();
         let guest_stopped = match self.guest_scope.as_mut() {
             Some(scope) => scope.stop().await,
             None => true,
         };
         self.job.terminate();
-        let host_stopped = time::timeout(Duration::from_secs(2), async {
+        let host_stopped = time::timeout(STOP_TIMEOUT, async {
             let _ = self.child.status().await;
             while self.job.is_alive() {
                 time::sleep(Duration::from_millis(25)).await;
@@ -257,6 +362,18 @@ impl Pi {
     }
 
     async fn call(&mut self, command: &str, arguments: Value) -> Result<Value, Problem> {
+        self.call_with_events(command, arguments, |_| async { Ok(()) }).await
+    }
+
+    async fn call_with_events<F>(
+        &mut self,
+        command: &str,
+        arguments: Value,
+        mut emit: impl FnMut(PiEvent) -> F,
+    ) -> Result<Value, Problem>
+    where
+        F: Future<Output = Result<(), Problem>>,
+    {
         let id = self.write_command(command, arguments).await?;
         loop {
             let event = self.read_event().await?;
@@ -266,6 +383,9 @@ impl Pi {
                 } else {
                     Err(Problem::PiIncompatible)
                 };
+            }
+            if let Some(event) = PiEvent::from_rpc(&event) {
+                emit(event).await?;
             }
         }
     }
@@ -292,17 +412,22 @@ impl Pi {
     }
 
     async fn read_event(&mut self) -> Result<Value, Problem> {
-        let mut line = String::new();
-        if self
+        // Stop can interrupt a read after it has consumed part of a record.
+        let count = self
             .output
-            .read_line(&mut line)
+            .read_until(b'\n', &mut self.rpc_line)
             .await
-            .map_err(|_| Problem::PiInterrupted)?
-            == 0
-        {
+            .map_err(|_| Problem::PiInterrupted)?;
+        if count == 0 || self.rpc_line.last() != Some(&b'\n') {
             return Err(self.proxy.take_failure().unwrap_or(Problem::PiInterrupted));
         }
-        serde_json::from_str(&line).map_err(|_| Problem::PiInterrupted)
+        let event: Result<Value, _> = serde_json::from_slice(&self.rpc_line);
+        self.rpc_line.clear();
+        let event = event.map_err(|_| Problem::PiInterrupted)?;
+        if event["type"] == "agent_settled" {
+            self.prompt_active = false;
+        }
+        Ok(event)
     }
 }
 

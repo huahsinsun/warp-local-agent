@@ -22,4 +22,12 @@ cargo run --locked -p integration --bin integration -- test_accountless_terminal
 cargo run --locked -p integration --bin integration -- test_accountless_terminal_with_unreachable_server
 ```
 
+With a compatible system Pi installed on the Windows PowerShell PATH, the manual GUI runner can also check tool results and cancellation against its loopback model fixture.
+
+```powershell
+cargo run --locked -p integration --bin integration -- test_windows_local_agent_development_tools
+cargo run --locked -p integration --bin integration -- test_windows_local_agent_stop_clears_queue
+cargo run --locked -p integration --bin integration -- test_windows_local_agent_stream_interruption
+```
+
 Cargo places the Windows runtime files under `target\debug`. If you copy `integration.exe` to another directory, preserve the relative locations of `conpty.dll`, `dxcompiler.dll`, `dxil.dll`, and `x64\OpenConsole.exe`. ARM64 builds use `arm64\OpenConsole.exe`.

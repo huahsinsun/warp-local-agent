@@ -1238,7 +1238,7 @@ pub struct AgentConversationData {
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct LocalAgentConversationData {
     /// The execution environment as captured at conversation creation.
-    pub binding: Option<serde_json::Value>,
+    pub binding: Option<String>,
     pub working_directory: Option<String>,
     pub pi_session_id: Option<String>,
     #[serde(default)]

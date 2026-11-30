@@ -206,18 +206,7 @@ pub(crate) fn mcp_result_to_renderable(result: &CallMCPToolResult) -> McpRendera
             if let Some(v) = &result.structured_content {
                 return McpRenderable::Tree(v.clone());
             }
-            let text = result
-                .content
-                .iter()
-                .filter_map(|c| {
-                    if let rmcp::model::ContentBlock::Text(t) = c {
-                        Some(t.text.as_str())
-                    } else {
-                        None
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
+            let text = tool_text(&result.content);
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
                 McpRenderable::Tree(v)
             } else {
@@ -227,6 +216,17 @@ pub(crate) fn mcp_result_to_renderable(result: &CallMCPToolResult) -> McpRendera
         CallMCPToolResult::Error(e) => McpRenderable::Error(e.clone()),
         CallMCPToolResult::Cancelled => McpRenderable::Cancelled,
     }
+}
+
+fn tool_text(content: &[rmcp::model::ContentBlock]) -> String {
+    content
+        .iter()
+        .filter_map(|part| match part {
+            rmcp::model::ContentBlock::Text(text) => Some(text.text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Identifies which of the two JSON trees (request or response) an action targets.
@@ -1208,6 +1208,7 @@ impl RequestedCommandView {
             .action_model
             .as_ref(app)
             .get_action_status(&self.action_id);
+        let local_pi_tool = self.is_local_pi_tool(app);
 
         let mut title: Cow<'static, str>;
         let mut font_override = None;
@@ -1281,6 +1282,9 @@ impl RequestedCommandView {
                             VIEWING_COMMAND_DETAIL_MESSAGE.into()
                         }
                     }
+                    RequestedActionViewType::McpTool if local_pi_tool => {
+                        self.get_header_title_text(app).into()
+                    }
                     RequestedActionViewType::McpTool => mcp_viewing_detail_title_text(
                         &self.mcp_clean_tool_name(),
                         self.mcp_server_name(app).as_deref(),
@@ -1290,7 +1294,11 @@ impl RequestedCommandView {
             }
             None => {
                 if self.block_model.status(app).is_streaming() {
-                    title = LOADING_MESSAGE.into();
+                    title = if local_pi_tool {
+                        self.get_header_title_text(app).into()
+                    } else {
+                        LOADING_MESSAGE.into()
+                    };
 
                     if !self
                         .block_model
@@ -1499,6 +1507,9 @@ impl RequestedCommandView {
     fn get_header_title_text(&self, app: &AppContext) -> String {
         match &self.action_type {
             RequestedActionViewType::Command => format_command_text(self.command_text()),
+            RequestedActionViewType::McpTool if self.is_local_pi_tool(app) => {
+                format_command_text(self.command_text())
+            }
             RequestedActionViewType::McpTool => {
                 let tool = self.mcp_clean_tool_name();
                 match self.mcp_server_name(app) {
@@ -1507,6 +1518,12 @@ impl RequestedCommandView {
                 }
             }
         }
+    }
+
+    fn is_local_pi_tool(&self, app: &AppContext) -> bool {
+        self.action_type.is_mcp_tool()
+            && self.block_model.conversation(app)
+                .is_some_and(|conversation| conversation.driver().is_local_agent())
     }
 
     fn get_expansion_config(
@@ -1691,7 +1708,8 @@ impl View for RequestedCommandView {
         }
 
         if should_render_mcp_content {
-            if FeatureFlag::McpJsonTreeView.is_enabled() {
+            let local_pi_tool = self.is_local_pi_tool(app);
+            if FeatureFlag::McpJsonTreeView.is_enabled() && !local_pi_tool {
                 let colors = JsonTreeColors::from_theme(theme);
                 let font_family = appearance.monospace_font_family();
 
@@ -1907,6 +1925,9 @@ impl View for RequestedCommandView {
                         .and_then(|status| status.finished_result().map(|result| &result.result))
                 {
                     let result_text = match result {
+                        CallMCPToolResult::Success { result } if local_pi_tool => {
+                            tool_text(&result.content)
+                        }
                         CallMCPToolResult::Success { result } => {
                             serde_json::to_string_pretty(result)
                                 .unwrap_or_else(|_| "Error formatting JSON".to_string())
@@ -1914,7 +1935,11 @@ impl View for RequestedCommandView {
                         CallMCPToolResult::Error(error) => format!("Error: {error}"),
                         CallMCPToolResult::Cancelled => "Tool call was cancelled".to_string(),
                     };
-                    format!("{command_text}\n\nResponse: {result_text}")
+                    if local_pi_tool {
+                        result_text
+                    } else {
+                        format!("{command_text}\n\nResponse: {result_text}")
+                    }
                 } else if self.is_header_expanded {
                     command_text.to_string()
                 } else {

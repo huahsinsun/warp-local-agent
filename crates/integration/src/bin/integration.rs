@@ -136,6 +136,16 @@ fn register_tests() -> HashMap<&'static str, BoxedBuilderFn> {
     #[cfg(windows)]
     register_test!(test_windows_local_agent);
     #[cfg(windows)]
+    register_test!(test_windows_local_agent_development_tools);
+    #[cfg(windows)]
+    register_test!(test_windows_local_agent_stop_clears_queue);
+    #[cfg(windows)]
+    register_test!(test_windows_local_agent_stream_interruption);
+    #[cfg(windows)]
+    register_test!(test_windows_local_agent_history);
+    #[cfg(windows)]
+    register_test!(test_windows_local_agent_history_checkpoint);
+    #[cfg(windows)]
     register_test!(test_windows_wsl_local_agent);
     register_test!(test_single_command);
     register_test!(test_add_and_close_session);

@@ -11,6 +11,9 @@ integration_tests! {
     test_accountless_terminal_with_reachable_server,
     #[cfg(unix)]
     test_accountless_terminal_with_unreachable_server,
+    #[cfg(windows)]
+    #[ignore = "Requires the installed system Pi and a Windows desktop session"]
+    test_windows_local_agent_history,
     test_add_many_sessions,
     test_child_pill_after_reopening_closed_parent_tab,
     test_ctrl_tab_session_switching,
