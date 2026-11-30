@@ -61,7 +61,7 @@ fn accountless_terminal(addr: SocketAddr) -> Builder {
         .with_step(
             new_step_with_default_assertions("Use the terminal without a Warp account")
                 .add_named_assertion("No Warp account session", |app, _| {
-                    if AuthStateProvider::as_ref(app).get().is_logged_in() {
+                    if app.read(|ctx| AuthStateProvider::as_ref(ctx).get().is_logged_in()) {
                         return AssertionOutcome::failure(
                             "Expected no Warp account session".into(),
                         );
