@@ -606,6 +606,9 @@ impl BlocklistAIStatusBar {
     /// If neither is found but the conversation is still in progress (e.g., a subagent is running),
     /// cancels the entire conversation's progress.
     fn cancel_active_request_or_action(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.stop_local_agent_turn(ctx) {
+            return;
+        }
         let Some(model) = self.active_exchange_model.as_ref() else {
             return;
         };
@@ -662,6 +665,26 @@ impl BlocklistAIStatusBar {
                 });
             }
         }
+    }
+
+    fn stop_local_agent_turn(&self, ctx: &mut ViewContext<Self>) -> bool {
+        let Some(conversation_id) = self
+            .active_exchange_model
+            .as_ref()
+            .and_then(|model| model.conversation(ctx))
+            .filter(|conversation| conversation.driver().is_local_agent())
+            .map(|conversation| conversation.id())
+        else {
+            return false;
+        };
+        self.controller.update(ctx, |controller, ctx| {
+            controller.cancel_conversation_progress(
+                conversation_id,
+                CancellationReason::ManuallyCancelled,
+                ctx,
+            );
+        });
+        true
     }
 
     /// Starts the periodic timer that updates the summarization UI while summarization is active.
@@ -1483,7 +1506,9 @@ impl TypedActionView for BlocklistAIStatusBar {
                 });
             }
             BlocklistAIStatusBarAction::Stop => {
-                ctx.emit(BlocklistAIStatusBarEvent::Stop);
+                if !self.stop_local_agent_turn(ctx) {
+                    ctx.emit(BlocklistAIStatusBarEvent::Stop);
+                }
             }
             BlocklistAIStatusBarAction::ForceRefreshAgentView { block_id } => {
                 let block_id = block_id.clone();
