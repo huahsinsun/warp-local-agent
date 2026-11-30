@@ -33,6 +33,62 @@ pub const IMPL_CODE_DIFF_OUTPUT_FILE_ENV_VAR: &str = "IMPL_CODE_DIFF_OUTPUT_FILE
 
 use super::hydrate_ai_conversation_assertion;
 
+#[cfg(windows)]
+pub fn configure_local_agent_wsl_model(
+    distro: String,
+    user: String,
+    endpoint: String,
+    model: String,
+) -> TestStep {
+    use crate::ai::local_agent::{CredentialChange, ModelConfig, ModelEnvironment};
+
+    TestStep::new("Configure the WSL model endpoint").add_named_assertion(
+        "Save a model for the selected WSL user",
+        move |app, _| match app.read(|ctx| {
+            ModelConfig {
+                endpoint: endpoint.clone(),
+                model: model.clone(),
+            }
+            .save(
+                &ModelEnvironment::Wsl {
+                    distro: distro.clone(),
+                    user: user.clone(),
+                },
+                CredentialChange::Keep,
+                ctx,
+            )
+        }) {
+            Ok(()) => AssertionOutcome::Success,
+            Err(problem) => AssertionOutcome::immediate_failure(problem.to_string()),
+        },
+    )
+}
+
+#[cfg(windows)]
+pub fn open_wsl_tab(distro: String) -> TestStep {
+    use warpui::TypedActionView as _;
+
+    use crate::integration_testing::view_getters::workspace_view;
+    use crate::server::telemetry::AddTabWithShellSource;
+    use crate::terminal::ShellLaunchData;
+    use crate::terminal::available_shells::AvailableShells;
+    use crate::workspace::WorkspaceAction;
+
+    TestStep::new("Open a WSL tab").with_action(move |app, window_id, _| {
+        let shell = app.read(|ctx| {
+            AvailableShells::as_ref(ctx).get_available_shells().find(|shell| {
+                matches!(shell.get_valid_shell_path_and_type(), Some(ShellLaunchData::WSL { distro: name }) if name == distro)
+            }).cloned()
+        }).expect("test WSL distribution must be registered");
+        workspace_view(app, window_id).update(app, |workspace, ctx| {
+            workspace.handle_action(&WorkspaceAction::AddTabWithShell {
+                shell,
+                source: AddTabWithShellSource::ShellSelectorMenu,
+            }, ctx);
+        });
+    })
+}
+
 /// Assumes that the terminal input is currently not in AI input mode.
 pub fn enter_agent_view() -> TestStep {
     new_step_with_default_assertions("Enter Agent View")

@@ -62,7 +62,8 @@ impl Pi {
         });
         let (mut command, profile, guest_scope) = match &binding {
             ExecutionBinding::Windows { cwd, path } => {
-                let (command, profile) = WindowsPi::prepare(cwd, path, &session, &config.model, &models).await?;
+                let (command, profile) =
+                    WindowsPi::prepare(cwd, path, &session, &config.model, &models).await?;
                 (command, Some(profile), None)
             }
             ExecutionBinding::Wsl(binding) => {
@@ -70,8 +71,11 @@ impl Pi {
                 (command, None, Some(scope))
             }
         };
-        let launch_error = || guest_scope.as_ref()
-            .map_or(Problem::PiIncompatible, GuestProcessScope::unavailable);
+        let launch_error = || {
+            guest_scope
+                .as_ref()
+                .map_or(Problem::PiIncompatible, GuestProcessScope::unavailable)
+        };
         let (mut child, job) = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -93,10 +97,16 @@ impl Pi {
             if let ExecutionBinding::Wsl(binding) = &binding
                 && let Some(scope) = &pi.guest_scope
             {
-                scope.prepare(&binding.shell, &models, &mut pi.input, &mut pi.output).await?;
+                scope
+                    .prepare(&binding.shell, &models, &mut pi.input, &mut pi.output)
+                    .await?;
             }
-            pi.initialize(&config.model).await.map_err(|_| pi.incompatible())
-        }).await.unwrap_or_else(|_| Err(pi.incompatible()));
+            pi.initialize(&config.model)
+                .await
+                .map_err(|_| pi.incompatible())
+        })
+        .await
+        .unwrap_or_else(|_| Err(pi.incompatible()));
         if let Err(problem) = result {
             pi.stop().await;
             return Err(problem);
@@ -105,7 +115,9 @@ impl Pi {
     }
 
     fn incompatible(&self) -> Problem {
-        self.guest_scope.as_ref().map_or(Problem::PiIncompatible, GuestProcessScope::incompatible)
+        self.guest_scope
+            .as_ref()
+            .map_or(Problem::PiIncompatible, GuestProcessScope::incompatible)
     }
 
     async fn initialize(&mut self, model: &str) -> Result<(), Problem> {
@@ -303,17 +315,31 @@ impl WindowsPi {
         let session_dir = root.join("sessions").join("windows").join(session);
         std::fs::create_dir_all(&profiles_dir).map_err(|_| Problem::SettingsUnavailable)?;
         std::fs::create_dir_all(&session_dir).map_err(|_| Problem::SettingsUnavailable)?;
-        let profile = tempfile::tempdir_in(&profiles_dir).map_err(|_| Problem::SettingsUnavailable)?;
+        let profile =
+            tempfile::tempdir_in(&profiles_dir).map_err(|_| Problem::SettingsUnavailable)?;
         launch.verify_version(path, profile.path()).await?;
         std::fs::write(profile.path().join("models.json"), models.to_string())
             .map_err(|_| Problem::SettingsUnavailable)?;
 
         let mut command = launch.command(path, profile.path(), cwd, true);
-        command.args([
-            "--mode", "rpc", "--no-approve", "--no-extensions", "--no-mcp", "--no-skills",
-            "--no-prompt-templates", "--provider", PROVIDER, "--model", model,
-            "--tools", "read,powershell,edit,write", "--session-dir",
-        ]).arg(&session_dir);
+        command
+            .args([
+                "--mode",
+                "rpc",
+                "--no-approve",
+                "--no-extensions",
+                "--no-mcp",
+                "--no-skills",
+                "--no-prompt-templates",
+                "--provider",
+                PROVIDER,
+                "--model",
+                model,
+                "--tools",
+                "read,powershell,edit,write",
+                "--session-dir",
+            ])
+            .arg(&session_dir);
         if let Some(session_file) = existing_session(&session_dir)? {
             command.arg("--session").arg(session_file);
         }
@@ -400,5 +426,8 @@ impl WindowsPi {
 }
 
 pub(super) fn compatible_version(version: &str) -> bool {
-    matches!(version_compare::compare(version.trim(), "1.6.0"), Ok(Cmp::Eq | Cmp::Gt))
+    matches!(
+        version_compare::compare(version.trim(), "1.6.0"),
+        Ok(Cmp::Eq | Cmp::Gt)
+    )
 }

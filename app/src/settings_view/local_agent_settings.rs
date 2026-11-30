@@ -21,7 +21,10 @@ pub(super) struct LocalModelWidget {
 }
 
 impl LocalModelWidget {
-    pub(super) fn new(environment: ModelEnvironment, ctx: &mut ViewContext<WarpAgentPageView>) -> Self {
+    pub(super) fn new(
+        environment: ModelEnvironment,
+        ctx: &mut ViewContext<WarpAgentPageView>,
+    ) -> Self {
         Self {
             is_wsl: matches!(environment, ModelEnvironment::Wsl { .. }),
             form: ctx.add_typed_action_view(move |ctx| LocalModelForm::new(environment, ctx)),
@@ -170,9 +173,13 @@ impl View for LocalModelForm {
         let appearance = Appearance::as_ref(ctx);
         let ui = appearance.ui_builder();
         let mut fields = Flex::column().with_child(
-            Text::new(self.environment.label(), appearance.ui_font_family(), CONTENT_FONT_SIZE)
-                .with_color(appearance.theme().foreground().into())
-                .finish(),
+            Text::new(
+                self.environment.label(),
+                appearance.ui_font_family(),
+                CONTENT_FONT_SIZE,
+            )
+            .with_color(appearance.theme().foreground().into())
+            .finish(),
         );
         for (label, editor, description) in [
             (

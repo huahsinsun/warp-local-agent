@@ -3,7 +3,8 @@ use super::WslPrompt;
 #[test]
 fn decodes_the_prompt_path_and_virtual_environment_verbatim() {
     let encoded = hex::encode(concat!(
-        "Ubuntu\0developer\0", "1001\0",
+        "Ubuntu\0developer\0",
+        "1001\0",
         "/home/developer/研发 工作/.venv/bin:/usr/bin:/mnt/c/Windows\0",
         "/home/developer/研发 工作/.venv\0/home/developer/研发 工作\n",
     ));
@@ -11,15 +12,24 @@ fn decodes_the_prompt_path_and_virtual_environment_verbatim() {
     assert_eq!(prompt.distro, "Ubuntu");
     assert_eq!(prompt.user, "developer");
     assert_eq!(prompt.uid, 1001);
-    assert_eq!(prompt.path, "/home/developer/研发 工作/.venv/bin:/usr/bin:/mnt/c/Windows");
-    assert_eq!(prompt.virtual_env.as_deref(), Some("/home/developer/研发 工作/.venv"));
+    assert_eq!(
+        prompt.path,
+        "/home/developer/研发 工作/.venv/bin:/usr/bin:/mnt/c/Windows"
+    );
+    assert_eq!(
+        prompt.virtual_env.as_deref(),
+        Some("/home/developer/研发 工作/.venv")
+    );
     assert_eq!(prompt.cwd, "/home/developer/研发 工作");
 }
 
 #[test]
 fn refuses_a_relative_or_missing_working_directory() {
     for pwd in ["relative\n", "", "/alias\n\n"] {
-        let encoded = hex::encode(format!("Ubuntu\0developer\0{uid}\0/usr/bin\0\0{pwd}", uid = 1000));
+        let encoded = hex::encode(format!(
+            "Ubuntu\0developer\0{uid}\0/usr/bin\0\0{pwd}",
+            uid = 1000
+        ));
         assert!(WslPrompt::decode(&encoded).is_none());
     }
 }
