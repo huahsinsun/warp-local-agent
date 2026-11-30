@@ -122,8 +122,13 @@ impl GuestProcessScope {
         ]);
         scope.guest_script(&mut command, "start");
         command.args([
-            &prompt.cwd, &prompt.path, prompt.virtual_env.as_deref().unwrap_or_default(),
-            &binding.shell, &session.to_string(), model, if resume { "resume" } else { "new" },
+            prompt.cwd.as_str(),
+            prompt.path.as_str(),
+            prompt.virtual_env.as_deref().unwrap_or_default(),
+            binding.shell.as_str(),
+            &session.to_string(),
+            model,
+            if resume { "resume" } else { "new" },
         ]);
         Ok((command, scope))
     }

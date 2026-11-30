@@ -7,7 +7,7 @@ use std::time::Duration;
 use mockito::Matcher;
 use serde_json::{Value, json};
 use warp::integration_testing::agent_mode::{
-    assert_active_agent_error_contains, assert_exchange_text_contains,
+    assert_active_agent_error_contains, assert_exchange_action_result, assert_exchange_text_contains,
     assert_streaming_agent_text, checkpoint_active_local_agent_conversation,
     reopen_local_agent_history,
 };
@@ -120,6 +120,10 @@ pub fn test_windows_local_agent_history() -> Builder {
             restore
                 .set_timeout(Duration::from_secs(20))
                 .add_named_assertion("The previous answer remains visible", assert_exchange_text_contains(0, FIRST_REPLY))
+                .add_named_assertion("The completed file read remains in the transcript", assert_exchange_action_result(0, |result| {
+                    let text = result.to_string();
+                    text.starts_with("Read files: ") && text.contains("original.txt")
+                }))
                 .add_named_assertion("The abandoned turn shows the interrupted outcome", assert_active_agent_error_contains("This turn was interrupted.")),
         )
         .with_step(
