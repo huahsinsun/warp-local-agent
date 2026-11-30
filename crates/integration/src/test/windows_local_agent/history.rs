@@ -1,5 +1,5 @@
-use std::path::{Path, PathBuf};
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::sync::{Mutex, mpsc};
 use std::time::Duration;
@@ -8,9 +8,8 @@ use mockito::Matcher;
 use serde_json::{Value, json};
 use warp::integration_testing::agent_mode::{
     assert_active_agent_error_contains, assert_any_exchange_text, assert_exchange_action_result,
-    assert_exchange_text_contains,
-    assert_streaming_agent_text, checkpoint_active_local_agent_conversation,
-    reopen_local_agent_history,
+    assert_exchange_text_contains, assert_streaming_agent_text,
+    checkpoint_active_local_agent_conversation, reopen_local_agent_history,
 };
 use warp::integration_testing::step::new_step_with_default_assertions;
 use warp::integration_testing::terminal::{
@@ -65,9 +64,8 @@ pub fn test_windows_local_agent_history() -> Builder {
     let waiting_for_final_reply = completion_mock(&mut server, CRASH_RECEIPT)
         .with_chunked_body(move |writer| {
             writer.write_all(sse_chunk(json!({"role": "assistant"}), None).as_bytes())?;
-            writer.write_all(
-                sse_chunk(json!({"content": PENDING_FINAL_REPLY}), None).as_bytes()
-            )?;
+            writer
+                .write_all(sse_chunk(json!({"content": PENDING_FINAL_REPLY}), None).as_bytes())?;
             let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(40));
             Ok(())
         })
@@ -106,7 +104,13 @@ pub fn test_windows_local_agent_history() -> Builder {
     first.assert();
     first_result.assert();
     write.assert();
-    let expected_requests = [first, first_result, write, waiting_for_final_reply, follow_up_result];
+    let expected_requests = [
+        first,
+        first_result,
+        write,
+        waiting_for_final_reply,
+        follow_up_result,
+    ];
     let checkpoint = stdout
         .lines()
         .find_map(|line| line.strip_prefix(CHECKPOINT_LINE))
@@ -121,23 +125,38 @@ pub fn test_windows_local_agent_history() -> Builder {
         .with_step(
             restore
                 .set_timeout(Duration::from_secs(20))
-                .add_named_assertion("The previous answer remains visible", assert_exchange_text_contains(0, FIRST_REPLY))
-                .add_named_assertion("The completed file read remains in the transcript", assert_exchange_action_result(0, |result| {
-                    let text = result.to_string();
-                    text.starts_with("Read files: ") && text.contains("original.txt")
-                }))
-                .add_named_assertion("The abandoned turn shows the interrupted outcome", assert_active_agent_error_contains("This turn was interrupted.")),
+                .add_named_assertion(
+                    "The previous answer remains visible",
+                    assert_exchange_text_contains(0, FIRST_REPLY),
+                )
+                .add_named_assertion(
+                    "The completed file read remains in the transcript",
+                    assert_exchange_action_result(0, |result| {
+                        let text = result.to_string();
+                        text.starts_with("Read files: ") && text.contains("original.txt")
+                    }),
+                )
+                .add_named_assertion(
+                    "The abandoned turn shows the interrupted outcome",
+                    assert_active_agent_error_contains("This turn was interrupted."),
+                ),
         )
         .with_step(
             new_step_with_default_assertions("Send an explicit follow-up to the original project")
                 .with_typed_characters(&[FOLLOW_UP])
                 .with_keystrokes(&["enter"])
                 .set_timeout(Duration::from_secs(30))
-                .add_named_assertion("The next reply appears in the reopened transcript", assert_any_exchange_text(|text| text.contains(FOLLOW_UP_REPLY)))
+                .add_named_assertion(
+                    "The next reply appears in the reopened transcript",
+                    assert_any_exchange_text(|text| text.contains(FOLLOW_UP_REPLY)),
+                )
                 .add_named_assertion("The previous write was applied once", move |_, _| {
                     let _keep_server_alive = &server;
                     if !expected_requests.iter().all(mockito::Mock::matched) {
-                        return AssertionOutcome::failure("The private endpoint received an unexpected number of requests".to_owned());
+                        return AssertionOutcome::failure(
+                            "The private endpoint received an unexpected number of requests"
+                                .to_owned(),
+                        );
                     }
                     assert_one_write(&effects)
                 }),
@@ -158,17 +177,23 @@ pub fn test_windows_local_agent_history_checkpoint() -> Builder {
             .with_typed_characters(&[FIRST_PROMPT])
             .with_keystrokes(&["ctrl-shift-enter"])
             .set_timeout(Duration::from_secs(30))
-            .add_named_assertion("The first answer appears", assert_exchange_text_contains(0, FIRST_REPLY)),
+            .add_named_assertion(
+                "The first answer appears",
+                assert_exchange_text_contains(0, FIRST_REPLY),
+            ),
     )
     .with_step(
         new_step_with_default_assertions("Write a file before interrupting the process")
             .with_typed_characters(&[WRITE_PROMPT])
             .with_keystrokes(&["enter"])
             .set_timeout(Duration::from_secs(30))
-            .add_named_assertion("The final reply remains in progress", assert_streaming_agent_text(PENDING_FINAL_REPLY))
+            .add_named_assertion(
+                "The final reply remains in progress",
+                assert_streaming_agent_text(PENDING_FINAL_REPLY),
+            )
             .add_named_assertion("The tool changed the original project", |_, _| {
                 assert_one_write(&fixture_project().join("effects.txt"))
-            })
+            }),
     )
     .with_step(checkpoint_active_local_agent_conversation(move |id| {
         let checkpoint = serde_json::to_string(&(id, paths::state_dir())).unwrap();
@@ -188,7 +213,9 @@ fn completion_mock(server: &mut mockito::Server, marker: &str) -> mockito::Mock 
 fn assert_one_write(path: &Path) -> AssertionOutcome {
     match std::fs::read_to_string(path) {
         Ok(text) if text.lines().eq(["once"]) => AssertionOutcome::Success,
-        Ok(text) => AssertionOutcome::immediate_failure(format!("Expected one write, found {text:?}")),
+        Ok(text) => {
+            AssertionOutcome::immediate_failure(format!("Expected one write, found {text:?}"))
+        }
         Err(error) => AssertionOutcome::failure(format!("Waiting for the write: {error}")),
     }
 }

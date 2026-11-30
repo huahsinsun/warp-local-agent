@@ -78,9 +78,11 @@ fn local_history_marks_the_interrupted_turn_and_keeps_its_partial_answer() {
                     id: "answer".to_owned(),
                     task_id: "root-task".to_owned(),
                     request_id: "interrupted-request".to_owned(),
-                    message: Some(api::message::Message::AgentOutput(api::message::AgentOutput {
-                        text: "The first edit is on disk.".to_owned(),
-                    })),
+                    message: Some(api::message::Message::AgentOutput(
+                        api::message::AgentOutput {
+                            text: "The first edit is on disk.".to_owned(),
+                        },
+                    )),
                     ..Default::default()
                 },
             ],
@@ -95,10 +97,15 @@ fn local_history_marks_the_interrupted_turn_and_keeps_its_partial_answer() {
     assert_eq!(conversation.status(), &ConversationStatus::Error);
     assert_eq!(
         conversation.status_error_message().as_deref(),
-        Some("This turn was interrupted. The outcome of tools without a reported result is unknown.")
+        Some(
+            "This turn was interrupted. The outcome of tools without a reported result is unknown."
+        )
     );
     assert_eq!(exchange.format_input_for_copy(), "Change the test file.");
-    assert_eq!(exchange.format_output_for_copy(None), "The first edit is on disk.");
+    assert_eq!(
+        exchange.format_output_for_copy(None),
+        "The first edit is on disk."
+    );
 }
 
 #[test]

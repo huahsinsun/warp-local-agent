@@ -188,11 +188,17 @@ pub(crate) enum Problem {
     WorkingDirectoryUnavailable,
     #[error("Warp could not open this conversation's Pi session.")]
     SessionUnavailable,
-    #[error("The original execution environment is unavailable. Open a new Local Agent conversation from the terminal you want to use.")]
+    #[error(
+        "The original execution environment is unavailable. Open a new Local Agent conversation from the terminal you want to use."
+    )]
     OriginalEnvironmentUnavailable,
-    #[error("Warp could not save this prompt in local history. Send it again when local storage is available.")]
+    #[error(
+        "Warp could not save this prompt in local history. Send it again when local storage is available."
+    )]
     HistoryUnavailable,
-    #[error("This conversation's Pi session is still in use. Send the prompt again once Pi has stopped.")]
+    #[error(
+        "This conversation's Pi session is still in use. Send the prompt again once Pi has stopped."
+    )]
     SessionBusy,
     #[error(
         "Install Pi for Windows on this terminal's PATH, then send the prompt again to recheck."

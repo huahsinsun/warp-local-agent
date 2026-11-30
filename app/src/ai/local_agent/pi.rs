@@ -1,10 +1,9 @@
-use std::env;
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
-use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
+use std::{env, io};
 
 use async_process::{Child, ChildStdin, ChildStdout};
 use command::r#async::{Command, JobGuard};
@@ -160,8 +159,7 @@ impl Pi {
         let (mut command, profile, session_lock, guest_scope) = match &binding {
             ExecutionBinding::Windows { cwd, path } => {
                 let (command, profile, lock) =
-                    WindowsPi::prepare(cwd, path, &session, resume, &config.model, &models)
-                        .await?;
+                    WindowsPi::prepare(cwd, path, &session, resume, &config.model, &models).await?;
                 (command, Some(profile), Some(lock), None)
             }
             ExecutionBinding::Wsl(binding) => {
@@ -210,14 +208,18 @@ impl Pi {
                     Problem::SessionUnavailable => problem,
                     _ => pi.incompatible(),
                 })
-        }).await.unwrap_or_else(|_| Err(pi.incompatible()));
+        })
+        .await
+        .unwrap_or_else(|_| Err(pi.incompatible()));
         if let Err(problem) = result {
             let confirmed = pi.terminate().await;
-            return Err(if confirmed || matches!(problem, Problem::WslUnavailable(_)) {
-                problem
-            } else {
-                Problem::StopUnconfirmed
-            });
+            return Err(
+                if confirmed || matches!(problem, Problem::WslUnavailable(_)) {
+                    problem
+                } else {
+                    Problem::StopUnconfirmed
+                },
+            );
         }
         Ok(pi)
     }
@@ -232,7 +234,11 @@ impl Pi {
             .map_or(Problem::PiIncompatible, GuestProcessScope::incompatible)
     }
 
-    async fn initialize(&mut self, model: &str, expected_session_id: Option<&str>) -> Result<(), Problem> {
+    async fn initialize(
+        &mut self,
+        model: &str,
+        expected_session_id: Option<&str>,
+    ) -> Result<(), Problem> {
         let state = self.call("get_state", json!({})).await?;
         let model_state = &state["model"];
         if model_state["provider"] != PROVIDER
@@ -482,20 +488,33 @@ impl WindowsPi {
             }
             Ok(_) | Err(_) => return Err(Problem::SessionUnavailable),
         }
-        let profile = tempfile::tempdir_in(&profiles_dir).map_err(|_| Problem::SettingsUnavailable)?;
+        let profile =
+            tempfile::tempdir_in(&profiles_dir).map_err(|_| Problem::SettingsUnavailable)?;
         launch.verify_version(path, profile.path()).await?;
         std::fs::write(profile.path().join("models.json"), models.to_string())
             .map_err(|_| Problem::SettingsUnavailable)?;
 
         let mut command = launch.command(path, profile.path(), cwd, true);
-        command.args([
-            "--mode", "rpc", "--no-approve", "--no-extensions", "--no-mcp", "--no-skills",
-            "--no-prompt-templates", "--provider", PROVIDER, "--model", model,
-            "--tools", "read,powershell,edit,write", "--session-dir",
-        ])
-        .arg(&session_dir)
-        .arg("--session")
-        .arg(session_file);
+        command
+            .args([
+                "--mode",
+                "rpc",
+                "--no-approve",
+                "--no-extensions",
+                "--no-mcp",
+                "--no-skills",
+                "--no-prompt-templates",
+                "--provider",
+                PROVIDER,
+                "--model",
+                model,
+                "--tools",
+                "read,powershell,edit,write",
+                "--session-dir",
+            ])
+            .arg(&session_dir)
+            .arg("--session")
+            .arg(session_file);
         Ok((command, profile, lock))
     }
 
