@@ -106,6 +106,7 @@ pub fn test_windows_local_agent_history() -> Builder {
     first.assert();
     first_result.assert();
     write.assert();
+    let expected_requests = [first, first_result, write, waiting_for_final_reply, follow_up_result];
     let checkpoint = stdout
         .lines()
         .find_map(|line| line.strip_prefix(CHECKPOINT_LINE))
@@ -135,8 +136,8 @@ pub fn test_windows_local_agent_history() -> Builder {
                 .add_named_assertion("The next reply appears in the reopened transcript", assert_any_exchange_text(|text| text.contains(FOLLOW_UP_REPLY)))
                 .add_named_assertion("The previous write was applied once", move |_, _| {
                     let _keep_server_alive = &server;
-                    if !waiting_for_final_reply.matched() || !follow_up_result.matched() {
-                        return AssertionOutcome::failure("The private endpoint has not received all expected requests".to_owned());
+                    if !expected_requests.iter().all(mockito::Mock::matched) {
+                        return AssertionOutcome::failure("The private endpoint received an unexpected number of requests".to_owned());
                     }
                     assert_one_write(&effects)
                 }),
