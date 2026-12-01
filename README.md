@@ -1,3 +1,9 @@
+# Warp Local Agent
+
+This unofficial Windows fork of [Warp](https://github.com/warpdotdev/warp) opens directly into a terminal without a Warp account. It defaults to the Adeberry theme. You can use windows, tabs, and split panes on their own, or run the optional local agent through Pi in PowerShell or WSL.
+
+The Windows edition is maintained independently. For the fork-specific changes as of December 1, 2026, see the [Windows build instructions](script/windows/README.md) and [accountless terminal notes](docs/local-agent/accountless-windows.md). The upstream project overview follows below.
+
 <a href="https://www.warp.dev">
     <img width="1024" alt="Warp Agentic Development Environment product preview" src="https://github.com/user-attachments/assets/9976b2da-2edd-4604-a36c-8fd53719c6d4" />
 </a>
