@@ -1743,9 +1743,10 @@ pub(crate) fn initialize_app(
         persistence::initialize(ctx, persistence_scope, persisted_data_scope);
     timer.mark_interval_end("SQLITE_INITIALIZED");
 
-    let persistence_writer = PersistenceWriter::new(writer_handles);
+    let persistence_writer =
+        ctx.add_singleton_model(move |_| PersistenceWriter::new(writer_handles));
 
-    let model_event_sender = persistence_writer.sender();
+    let model_event_sender = persistence_writer.as_ref(ctx).sender();
 
     let referral_theme_status = ctx.add_model(ReferralThemeStatus::new);
     let tips_handle = ctx.add_model(|_| user_defaults_on_startup.tips_data);
@@ -2067,8 +2068,15 @@ pub(crate) fn initialize_app(
             crash_recovery.on_draw_frame_error(window_id);
         });
     });
-
     let user_is_logged_in = auth_state.is_logged_in();
+    #[cfg(enable_crash_recovery)]
+    if user_is_logged_in || ChannelState::is_accountless() {
+        ctx.on_frame_drawn(|ctx, window_id| {
+            crash_recovery::CrashRecovery::handle(ctx).update(ctx, |crash_recovery, ctx| {
+                crash_recovery.on_frame_drawn(window_id, ctx);
+            });
+        });
+    }
 
     if user_is_logged_in {
         // Set the first frame callback to record the app's startup time.
@@ -2103,13 +2111,6 @@ pub(crate) fn initialize_app(
 
             send_telemetry_from_app_ctx!(event, ctx);
         });
-
-        #[cfg(enable_crash_recovery)]
-        ctx.on_frame_drawn(|ctx, window_id| {
-            crash_recovery::CrashRecovery::handle(ctx).update(ctx, |crash_recovery, ctx| {
-                crash_recovery.on_frame_drawn(window_id, ctx);
-            });
-        })
     } else if !ChannelState::is_accountless() {
         // If the app was opened while logged out, record an event for measuring new users.
         // This is sent immediately in case they quit the app on the signup screen.
@@ -2201,7 +2202,11 @@ pub(crate) fn initialize_app(
     ctx.add_singleton_model(|_| GitRepoModels::new());
 
     ctx.add_singleton_model(|ctx| {
-        ProjectManagementModel::new(persisted_projects, persistence_writer.sender(), ctx)
+        ProjectManagementModel::new(
+            persisted_projects,
+            persistence_writer.as_ref(ctx).sender(),
+            ctx,
+        )
     });
 
     ctx.add_singleton_model(move |_| History::new(command_history));
@@ -2318,9 +2323,9 @@ pub(crate) fn initialize_app(
         objects_with_pending_changes.into_iter(),
     ));
 
-    let cloud_model = ctx.add_singleton_model(|_ctx| {
+    let cloud_model = ctx.add_singleton_model(|ctx| {
         CloudModel::new(
-            persistence_writer.sender(),
+            persistence_writer.as_ref(ctx).sender(),
             cloud_objects,
             time_of_next_force_object_refresh,
         )
@@ -2439,14 +2444,14 @@ pub(crate) fn initialize_app(
     ctx.add_singleton_model(|ctx| {
         TeamUpdateManager::new(
             server_api_provider.as_ref(ctx).get_team_client(),
-            persistence_writer.sender(),
+            persistence_writer.as_ref(ctx).sender(),
             ctx,
         )
     });
 
     ctx.add_singleton_model(|ctx| {
         UpdateManager::new(
-            persistence_writer.sender(),
+            persistence_writer.as_ref(ctx).sender(),
             server_api_provider.as_ref(ctx).get_cloud_objects_client(),
             ctx,
         )
@@ -2736,11 +2741,10 @@ pub(crate) fn initialize_app(
         PersistedWorkspace::new(
             persisted_workspaces,
             workspace_language_servers,
-            persistence_writer.sender(),
+            persistence_writer.as_ref(ctx).sender(),
             ctx,
         )
     });
-    ctx.add_singleton_model(move |_| persistence_writer);
 
     ctx.add_singleton_model(input_classifier::InputClassifierModel::new);
 

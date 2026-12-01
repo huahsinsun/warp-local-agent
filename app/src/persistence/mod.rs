@@ -222,6 +222,8 @@ pub struct WriterHandles {
 pub struct PersistenceWriter {
     thread_handle: Option<JoinHandle<()>>,
     model_event_sender: Option<SyncSender<ModelEvent>>,
+    #[cfg(windows)]
+    local_agent_queue: OnceLock<(std::sync::mpsc::Sender<ModelEvent>, JoinHandle<()>)>,
 }
 
 impl PersistenceWriter {
@@ -233,7 +235,34 @@ impl PersistenceWriter {
         Self {
             thread_handle,
             model_event_sender,
+            #[cfg(windows)]
+            local_agent_queue: OnceLock::new(),
         }
+    }
+
+    /// Queues transcript writes, prompt checkpoints and deletions in UI submission order.
+    #[cfg(windows)]
+    pub(crate) fn send_local_agent_event(&self, event: ModelEvent) -> anyhow::Result<()> {
+        let writer = self
+            .model_event_sender
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("SQLite writer unavailable"))?;
+        let (queue, _) = self.local_agent_queue.get_or_init(|| {
+            let writer = writer.clone();
+            let (queue, pending) = std::sync::mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                for event in pending {
+                    if writer.send(event).is_err() {
+                        log::error!("SQLite writer disconnected while saving local agent history");
+                        break;
+                    }
+                }
+            });
+            (queue, worker)
+        });
+        queue
+            .send(event)
+            .map_err(|_| anyhow::anyhow!("Local agent history writer disconnected"))
     }
 
     /// Sending half for sending model updates to the persistence writer thread.
@@ -243,6 +272,13 @@ impl PersistenceWriter {
 
     /// Synchronously terminate the SQLite writer thread.
     pub fn terminate(&mut self) {
+        #[cfg(windows)]
+        if let Some((queue, worker)) = self.local_agent_queue.take() {
+            drop(queue);
+            if worker.join().is_err() {
+                log::error!("Local agent history writer panicked");
+            }
+        }
         if let Some(handle) = self.thread_handle.take() {
             let start = Instant::now();
             let Some(sender) = self.sender() else {
@@ -426,10 +462,15 @@ pub enum ModelEvent {
     DeleteAIConversation {
         conversation_id: String,
     },
+    #[cfg(windows)]
+    DeleteLocalAgentConversation {
+        conversation_id: String,
+        committed: futures::channel::oneshot::Sender<bool>,
+    },
     UpdateMultiAgentConversation {
         conversation_id: String,
         updated_tasks: Vec<api::Task>,
-        conversation_data: AgentConversationData,
+        conversation_data: Box<AgentConversationData>,
         committed: Option<futures::channel::oneshot::Sender<bool>>,
     },
     /// Persists read-time-derived conversation summaries for rows written

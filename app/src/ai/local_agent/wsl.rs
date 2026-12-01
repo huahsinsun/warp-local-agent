@@ -19,6 +19,37 @@ static GUEST_SCRIPT: LazyLock<String> =
     LazyLock::new(|| include_str!("wsl_pi.sh").replace("\r\n", "\n"));
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
+pub(super) async fn delete_session(
+    prompt: &WslPrompt,
+    id: ai_types::AIConversationId,
+) -> Result<(), Problem> {
+    if !identity_name(&prompt.distro) || !identity_name(&prompt.user) {
+        return Err(Problem::DeletionFailed);
+    }
+    let scope = GuestProcessScope {
+        wsl: wsl_path()
+            .filter(|path| path.is_absolute())
+            .ok_or(Problem::DeletionFailed)?,
+        distro: prompt.distro.clone(),
+        user: prompt.user.clone(),
+        uid: prompt.uid,
+        unit: String::new(),
+        test_root: test_root(),
+        stopped: true,
+    };
+    let mut command = scope.wsl_command(false);
+    scope.guest_script(&mut command, "delete");
+    command.arg(id.to_string()).stdout(Stdio::null());
+    if time::timeout(Duration::from_secs(30), command.status())
+        .await
+        .is_ok_and(|result| result.is_ok_and(|status| status.success()))
+    {
+        Ok(())
+    } else {
+        Err(Problem::DeletionFailed)
+    }
+}
+
 pub(super) async fn running_distro(distro: &str) -> bool {
     let Some(wsl) = wsl_path().filter(|path| path.is_absolute()) else {
         return false;

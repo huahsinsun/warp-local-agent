@@ -603,7 +603,11 @@ fn cli_task_mapping_survives_cli_session_end() {
             });
         });
 
-        pump_spawned_tasks().await;
+        model
+            .update(&mut app, |model, _| model.wait_for_idle(fixed_task_id()))
+            .with_timeout(Duration::from_secs(5))
+            .await
+            .expect("accepted CLI task updates should drain after unregister");
 
         assert_eq!(
             succeeded_updates.load(Ordering::SeqCst),

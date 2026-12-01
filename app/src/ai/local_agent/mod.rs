@@ -2,11 +2,13 @@ mod config;
 mod pi;
 mod proxy;
 pub(crate) mod updates;
+mod windows_session;
 mod wsl;
 
 use std::borrow::Cow;
 use std::path::PathBuf;
 
+use ai_types::AIConversationId;
 pub(crate) use config::{CredentialChange, ModelConfig, ModelEnvironment};
 pub(crate) use pi::{Pi, PiEvent, PiToolResult};
 use serde::{Deserialize, Serialize};
@@ -40,6 +42,13 @@ pub(crate) enum ExecutionBinding {
 }
 
 impl ExecutionBinding {
+    pub(crate) async fn delete_session(&self, id: AIConversationId) -> Result<(), Problem> {
+        match self {
+            Self::Windows { .. } => windows_session::delete(&warp_core::paths::state_dir(), id)
+                .map_err(|_| Problem::DeletionFailed),
+            Self::Wsl(binding) => wsl::delete_session(&binding.prompt, id).await,
+        }
+    }
     pub fn capture(
         model: &TerminalModel,
         session: &ActiveSession,
@@ -196,6 +205,14 @@ pub(crate) enum Problem {
     WorkingDirectoryUnavailable,
     #[error("Warp could not open this conversation's Pi session.")]
     SessionUnavailable,
+    #[error(
+        "Could not delete this conversation. Check that its original environment and history storage are available, then retry."
+    )]
+    DeletionFailed,
+    #[error("Stop the active turn and wait for it to finish before deleting this conversation.")]
+    DeletionBusy,
+    #[error("This conversation is being deleted.")]
+    DeletionInProgress,
     #[error(
         "The original execution environment is unavailable. Open a new Local Agent conversation from the terminal you want to use."
     )]

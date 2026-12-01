@@ -755,6 +755,19 @@ fn handle_model_event(event: ModelEvent, connection: &mut SqliteConnection) -> a
             delete_ai_conversation(connection, &conversation_id)
                 .context("error deleting AI conversation")
         }
+        #[cfg(windows)]
+        ModelEvent::DeleteLocalAgentConversation {
+            conversation_id,
+            committed,
+        } => {
+            let result = connection.transaction::<_, anyhow::Error, _>(|connection| {
+                delete_ai_conversation(connection, &conversation_id)?;
+                delete_agent_conversations(connection, vec![conversation_id])?;
+                Ok(())
+            });
+            let _ = committed.send(result.is_ok());
+            result
+        }
         ModelEvent::UpdateMultiAgentConversation {
             conversation_id,
             updated_tasks,
@@ -765,7 +778,7 @@ fn handle_model_event(event: ModelEvent, connection: &mut SqliteConnection) -> a
                 connection,
                 &conversation_id,
                 &updated_tasks,
-                conversation_data,
+                *conversation_data,
             );
             if let Some(committed) = committed {
                 let _ = committed.send(result.is_ok());

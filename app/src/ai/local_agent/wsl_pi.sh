@@ -33,6 +33,24 @@ private_dir() {
     [ ! -L "$1" ] && [ -d "$1" ] && [ "$(/usr/bin/stat -c '%u:%a' -- "$1")" = "$uid:700" ]
 }
 
+if [ "$mode" = delete ]; then
+    session=$1
+    case "$session" in ''|*[!0-9a-f-]*) fail session ;; esac
+    session_dir=$root/sessions/$session
+    for dir in "$root" "$root/sessions" "$session_dir"; do
+        [ ! -L "$dir" ] || fail session
+        if [ ! -e "$dir" ]; then exit 0; fi
+        private_dir "$dir" || fail session
+    done
+    umask 077
+    [ ! -L "$session_dir/session.lock" ] || fail session
+    exec 9<>"$session_dir/session.lock"
+    /usr/bin/flock -n 9 || fail busy
+    /usr/bin/rm -f -- "$session_dir/history.jsonl" "$session_dir/session.lock" &&
+        /usr/bin/rmdir -- "$session_dir"
+    exit $?
+fi
+
 if [ "$mode" = stop ]; then
     group=$(/usr/bin/systemctl --user show "$unit" --property=ControlGroup --value) || exit 1
     /usr/bin/systemctl --user stop "$unit" ||

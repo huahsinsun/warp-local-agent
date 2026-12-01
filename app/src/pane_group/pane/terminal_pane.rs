@@ -880,7 +880,12 @@ fn kill_agent_conversation(
     }
     // Delete (not remove): drop the conversation from sqlite + cloud so a
     // killed child does not resurrect on restart.
-    conversation_utils::delete_conversation(conversation_id, owner_terminal_view_id, ctx);
+    conversation_utils::delete_conversation(
+        conversation_id,
+        owner_terminal_view_id,
+        ctx.window_id(),
+        ctx,
+    );
 }
 
 /// Attaches a terminal view to the pane group by subscribing to its events
@@ -2103,6 +2108,20 @@ fn handle_ai_history_event(
             ) else {
                 return;
             };
+            #[cfg(windows)]
+            if let ModelEvent::UpsertAIQuery { query } = &upsert_ai_query_event
+                && let Some(conversation) =
+                    BlocklistAIHistoryModel::as_ref(ctx).conversation(&query.conversation_id)
+                && conversation.driver().is_local_agent()
+            {
+                if !conversation.local_agent_delete_pending
+                    && let Err(error) = crate::persistence::PersistenceWriter::as_ref(ctx)
+                        .send_local_agent_event(upsert_ai_query_event)
+                {
+                    log::error!("Failed to queue local agent query history: {error}");
+                }
+                return;
+            }
             let _ = ctx.spawn(
                 // Sending over a sync sender can block the current thread, so we
                 // do this async.

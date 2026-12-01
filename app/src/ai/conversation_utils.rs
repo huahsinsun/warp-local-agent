@@ -1,19 +1,54 @@
 use anyhow::Context as _;
 use warp_core::features::FeatureFlag;
 use warp_errors::report_error;
-use warpui::{AppContext, EntityId, SingletonEntity};
+use warpui::{AppContext, EntityId, SingletonEntity, WindowId};
 
 use crate::ai::agent::conversation::AIConversationId;
 use crate::ai::agent_conversations_model::AgentConversationsModel;
 use crate::ai::blocklist::history_model::BlocklistAIHistoryModel;
 use crate::server::server_api::ServerApiProvider;
+use crate::view_components::DismissibleToast;
+use crate::workspace::ToastStack;
 
 /// Delete a conversation from the blocklist, local storage, and the cloud.
 pub fn delete_conversation(
     conversation_id: AIConversationId,
     terminal_view_id: Option<EntityId>,
+    window_id: WindowId,
     ctx: &mut AppContext,
 ) {
+    #[cfg(windows)]
+    match BlocklistAIHistoryModel::handle(ctx).update(ctx, |history, ctx| {
+        history.prepare_local_agent_deletion(conversation_id, ctx)
+    }) {
+        Ok(Some(deletion)) => {
+            AgentConversationsModel::handle(ctx).update(ctx, |_, ctx| {
+                ctx.spawn(deletion, move |model, result, ctx| {
+                    BlocklistAIHistoryModel::handle(ctx).update(ctx, |history, ctx| {
+                        if result.is_ok() {
+                            history.finish_conversation_deletion(
+                                conversation_id,
+                                terminal_view_id,
+                                ctx,
+                            );
+                        } else if let Some(conversation) =
+                            history.conversation_mut(&conversation_id)
+                        {
+                            conversation.local_agent_delete_pending = false;
+                        }
+                    });
+                    model.sync_conversations(ctx);
+                    show_deletion_result(window_id, result.err().map(|e| e.to_string()), ctx);
+                });
+            });
+            return;
+        }
+        Err(error) => {
+            show_deletion_result(window_id, Some(error.to_string()), ctx);
+            return;
+        }
+        Ok(None) => {}
+    }
     let server_conversation_token = get_server_conversation_token(&conversation_id, ctx);
     let server_api = ServerApiProvider::as_ref(ctx).get_ai_client();
 
@@ -52,6 +87,17 @@ pub fn delete_conversation(
     // Make sure the agent conversations model is up to date.
     AgentConversationsModel::handle(ctx).update(ctx, |model, ctx| {
         model.sync_conversations(ctx);
+    });
+    show_deletion_result(window_id, None, ctx);
+}
+
+fn show_deletion_result(window_id: WindowId, error: Option<String>, ctx: &mut AppContext) {
+    ToastStack::handle(ctx).update(ctx, |stack, ctx| {
+        let toast = match error {
+            Some(message) => DismissibleToast::error(message),
+            None => DismissibleToast::success("Conversation deleted".to_owned()),
+        };
+        stack.add_ephemeral_toast(toast, window_id, ctx);
     });
 }
 

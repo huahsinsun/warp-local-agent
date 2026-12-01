@@ -20,6 +20,7 @@ use self::tool::PiToolCall;
 use super::external_harness::ExternalHarnessTurn;
 use super::input_context::local_agent_prompt;
 use super::{BlocklistAIController, BlocklistAIControllerEvent, RequestInput};
+use crate::ai::active_agent_views_model::ActiveAgentViewsModel;
 use crate::ai::agent::conversation::{AIConversationId, ConversationStatus};
 use crate::ai::agent::{AIAgentAttachment, CancellationReason, RenderableAIError};
 use crate::ai::blocklist::{
@@ -35,6 +36,7 @@ pub(super) struct LocalAgentSession {
     binding: Result<ExecutionBinding, Problem>,
     config: Option<ModelConfig>,
     pi: Option<Box<Pi>>,
+    stopping: Option<oneshot::Receiver<bool>>,
     turn: Option<LocalAgentTurn>,
 }
 
@@ -87,6 +89,9 @@ impl BlocklistAIController {
         id: AIConversationId,
         ctx: &mut ModelContext<Self>,
     ) -> bool {
+        if BlocklistAIHistoryModel::as_ref(ctx).is_deleting_local_agent(id) {
+            return false;
+        }
         if self.local_agent_sessions.contains_key(&id) {
             return true;
         }
@@ -146,6 +151,27 @@ impl BlocklistAIController {
             }
         });
         LocalAgentSession::new(binding)
+    }
+
+    pub(crate) fn local_agent_view_closed(&mut self, id: AIConversationId, ctx: &AppContext) {
+        if let Some(session) = self.local_agent_sessions.get_mut(&id) {
+            session.release_idle_pi(ctx);
+        }
+    }
+
+    pub(in crate::ai::blocklist) fn prepare_local_agent_deletion(
+        &mut self,
+        id: AIConversationId,
+        ctx: &AppContext,
+    ) -> Result<Option<oneshot::Receiver<bool>>, Problem> {
+        let Some(session) = self.local_agent_sessions.get_mut(&id) else {
+            return Ok(None);
+        };
+        if session.turn.is_some() {
+            return Err(Problem::DeletionBusy);
+        }
+        session.release_idle_pi(ctx);
+        Ok(session.stopping.take())
     }
 
     pub(crate) fn prepare_local_agent_prompt(
@@ -225,10 +251,10 @@ impl BlocklistAIController {
         is_queued_prompt: bool,
         ctx: &mut ModelContext<Self>,
     ) -> bool {
-        if query.trim().is_empty() {
+        let history = BlocklistAIHistoryModel::as_ref(ctx);
+        if query.trim().is_empty() || history.is_deleting_local_agent(id) {
             return false;
         }
-        let history = BlocklistAIHistoryModel::as_ref(ctx);
         let Some(conversation) = history.conversation(&id) else {
             return false;
         };
@@ -289,6 +315,7 @@ impl BlocklistAIController {
             .ok()
             .map(|binding| binding.cwd().into_owned());
         let mut pi = session.pi.take();
+        let stopping = session.stopping.take();
         let binding = session.binding.clone();
         let startup = if pi.is_none() {
             binding
@@ -316,6 +343,7 @@ impl BlocklistAIController {
         let Ok(harness) = self.begin_harness_turn(id, None, Some(request), ctx) else {
             if let Some(session) = self.local_agent_sessions.get_mut(&id) {
                 session.pi = pi;
+                session.stopping = stopping;
             }
             return false;
         };
@@ -365,6 +393,9 @@ impl BlocklistAIController {
             async move {
                 // Let startup settle before honoring Stop so a launched process always has a
                 // handle we can verify. The prompt stays unsent during startup.
+                if let Some(stopping) = stopping && !matches!(stopping.await, Ok(true)) {
+                    return TurnResult::Failed { problem: Problem::StopUnconfirmed, retry_prompt: false };
+                }
                 let startup = match startup {
                     Ok(Some((binding, config, authorization))) => {
                         Pi::start(binding, id.to_string(), pi_session_id, config, authorization).await.map(|started| {
@@ -626,10 +657,14 @@ impl BlocklistAIController {
         let terminal_surface_id = self.terminal_surface_id;
         match result {
             TurnResult::Completed(pi) => {
-                self.local_agent_sessions
+                let session = self
+                    .local_agent_sessions
                     .get_mut(&id)
-                    .expect("session was bound")
-                    .pi = Some(pi);
+                    .expect("session was bound");
+                session.pi = Some(pi);
+                if !ActiveAgentViewsModel::as_ref(ctx).is_conversation_open(id, ctx) {
+                    session.release_idle_pi(ctx);
+                }
                 BlocklistAIHistoryModel::handle(ctx).update(ctx, |history, ctx| {
                     history.mark_response_stream_completed_successfully(
                         &stream_id,
@@ -743,7 +778,20 @@ impl LocalAgentSession {
             binding,
             config: None,
             pi: None,
+            stopping: None,
             turn: None,
+        }
+    }
+
+    fn release_idle_pi(&mut self, ctx: &AppContext) {
+        if let Some(pi) = self.pi.take() {
+            let (tx, rx) = oneshot::channel();
+            self.stopping = Some(rx);
+            ctx.background_executor()
+                .spawn(async move {
+                    let _ = tx.send(pi.terminate().await);
+                })
+                .detach();
         }
     }
 }

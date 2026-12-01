@@ -39,6 +39,44 @@ use crate::workspaces::team::{MembershipRole, Team, TeamMember};
 use crate::workspaces::user_profiles::UserProfileWithUID;
 use crate::workspaces::workspace::Workspace;
 
+#[cfg(windows)]
+#[test]
+fn local_agent_history_drains_in_order_at_shutdown_when_sqlite_is_full() {
+    use std::sync::mpsc;
+    use std::thread;
+
+    use crate::persistence::{PersistenceWriter, WriterHandles};
+
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let (resume, paused) = mpsc::channel();
+    let (observed, events) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        paused.recv().unwrap();
+        for event in receiver {
+            match event {
+                ModelEvent::DeleteAIConversation { conversation_id } => {
+                    observed.send(conversation_id).unwrap()
+                }
+                ModelEvent::Terminate => break,
+                _ => panic!("unexpected SQLite event"),
+            }
+        }
+    });
+    let event = |id: &str| ModelEvent::DeleteAIConversation {
+        conversation_id: id.to_owned(),
+    };
+    sender.send(event("already queued")).unwrap();
+    let mut writer = PersistenceWriter::new(Some(WriterHandles { sender, handle }));
+    writer.send_local_agent_event(event("first")).unwrap();
+    writer.send_local_agent_event(event("last")).unwrap();
+    resume.send(()).unwrap();
+    writer.terminate();
+    assert_eq!(
+        events.into_iter().collect::<Vec<_>>(),
+        ["already queued", "first", "last"]
+    );
+}
+
 #[test]
 fn app_scope_database_path_matches_app_database_path() {
     assert_eq!(

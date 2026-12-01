@@ -3443,6 +3443,10 @@ impl TerminalView {
                     }
 
                     let was_new = *original_exchange_count == 0;
+                    #[cfg(windows)]
+                    me.ai_controller.update(ctx, |controller, ctx| {
+                        controller.local_agent_view_closed(*conversation_id, ctx);
+                    });
                     let was_modified = *final_exchange_count != *original_exchange_count;
 
                     // Child agents in an orchestration tree are part of the

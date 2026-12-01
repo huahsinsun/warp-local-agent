@@ -450,6 +450,8 @@ pub struct AIConversation {
     /// token-sharing failure. Sticky for the rest of the conversation and inherited by forks.
     use_warp_credits_instead_of_chatgpt: bool,
     local_agent: Option<LocalAgentConversationData>,
+    #[cfg(windows)]
+    pub(crate) local_agent_delete_pending: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -529,6 +531,8 @@ impl AIConversation {
             local_subtree_startup_pending: false,
             use_warp_credits_instead_of_chatgpt: false,
             local_agent: None,
+            #[cfg(windows)]
+            local_agent_delete_pending: false,
         }
     }
 
@@ -822,6 +826,8 @@ impl AIConversation {
             use_warp_credits_instead_of_chatgpt,
             local_subtree_startup_pending: false,
             local_agent,
+            #[cfg(windows)]
+            local_agent_delete_pending: false,
         })
     }
 
@@ -4098,10 +4104,18 @@ impl AIConversation {
             return;
         };
 
+        #[cfg(windows)]
+        if self.local_agent_delete_pending {
+            return;
+        }
         let event = self.persistence_event(None);
+        #[cfg(windows)]
         if self.driver.is_local_agent() {
-            // Keep local transcript snapshots in order with the pre-prompt commit.
-            let _ = sqlite_sender.try_send(event);
+            if let Err(error) =
+                crate::persistence::PersistenceWriter::as_ref(ctx).send_local_agent_event(event)
+            {
+                log::error!("Failed to queue local agent transcript: {error}");
+            }
             return;
         }
         ctx.spawn(
@@ -4125,14 +4139,9 @@ impl AIConversation {
         if !*GeneralSettings::as_ref(ctx).restore_session {
             return Ok(None);
         }
-        let sqlite_sender = GlobalResourceHandlesProvider::as_ref(ctx)
-            .get()
-            .model_event_sender
-            .as_ref()
-            .ok_or(Problem::HistoryUnavailable)?;
         let (committed, confirmation) = futures::channel::oneshot::channel();
-        sqlite_sender
-            .try_send(self.persistence_event(Some(committed)))
+        crate::persistence::PersistenceWriter::as_ref(ctx)
+            .send_local_agent_event(self.persistence_event(Some(committed)))
             .map_err(|_| Problem::HistoryUnavailable)?;
         Ok(Some(confirmation))
     }
@@ -4174,7 +4183,7 @@ impl AIConversation {
         ModelEvent::UpdateMultiAgentConversation {
             conversation_id: self.id.to_string(),
             updated_tasks,
-            conversation_data: AgentConversationData {
+            conversation_data: Box::new(AgentConversationData {
                 server_conversation_token: self
                     .server_conversation_token
                     .clone()
@@ -4202,7 +4211,7 @@ impl AIConversation {
                 pinned: self.pinned,
                 use_warp_credits_instead_of_chatgpt: self.use_warp_credits_instead_of_chatgpt,
                 local_agent: self.local_agent.clone(),
-            },
+            }),
             committed,
         }
     }

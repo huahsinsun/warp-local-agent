@@ -26597,16 +26597,14 @@ impl TypedActionView for Workspace {
                     }
                 }
 
-                conversation_utils::delete_conversation(*conversation_id, *terminal_view_id, ctx);
+                conversation_utils::delete_conversation(
+                    *conversation_id,
+                    *terminal_view_id,
+                    window_id,
+                    ctx,
+                );
 
                 send_telemetry_from_ctx!(TelemetryEvent::ConversationListItemDeleted, ctx);
-                ToastStack::handle(ctx).update(ctx, |toast_stack, ctx| {
-                    toast_stack.add_ephemeral_toast(
-                        DismissibleToast::success("Conversation deleted".to_string()),
-                        window_id,
-                        ctx,
-                    );
-                });
             }
             #[cfg(target_family = "wasm")]
             ToggleConversationTranscriptDetailsPanel => {

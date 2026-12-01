@@ -47,6 +47,8 @@ static SOLE_INSTANCE_MUTEX: LazyLock<Mutex<Result<Option<MutexHandle>, Error>>> 
 fn instance_namespace() -> String {
     if ChannelState::is_windows_local_agent() {
         ChannelState::app_id().application_name().to_owned()
+    } else if ChannelState::is_accountless() {
+        format!("Warp{:?}Accountless", ChannelState::channel())
     } else {
         format!("Warp{:?}", ChannelState::channel())
     }

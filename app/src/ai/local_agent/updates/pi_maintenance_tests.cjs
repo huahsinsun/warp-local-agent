@@ -151,6 +151,29 @@ test('Pi fetch and npm TLS can reach only the release and registry destinations'
 const guestOptions = { skip: process.platform !== 'linux' || !process.env.WSL_DISTRO_NAME };
 const guestScript = fs.readFileSync(path.join(__dirname, '../wsl_pi.sh'), 'utf8').replaceAll('\r\n', '\n');
 
+test('WSL deletes only the requested idle session and allows retry', guestOptions, (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'warp-session-test-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const { randomUUID } = require('node:crypto');
+    const id = randomUUID();
+    const dir = path.join(root, 'sessions', id);
+    const sibling = path.join(root, 'sessions', randomUUID());
+    for (const target of [dir, sibling]) {
+        fs.mkdirSync(target, { recursive: true, mode: 0o700 });
+        fs.writeFileSync(path.join(target, 'history.jsonl'), 'transcript');
+    }
+    const { username, uid } = os.userInfo();
+    const args = ['-c', guestScript, 'warp-local-agent', 'delete', process.env.WSL_DISTRO_NAME,
+        username, String(uid), '', root, id];
+    const held = spawnSync('/usr/bin/flock', [path.join(dir, 'session.lock'), '/bin/sh', ...args]);
+    assert.equal(held.status, 1);
+    assert.equal(fs.readFileSync(path.join(dir, 'history.jsonl'), 'utf8'), 'transcript');
+    assert.equal(spawnSync('/bin/sh', args).status, 0);
+    assert.equal(spawnSync('/bin/sh', args).status, 0);
+    assert.equal(fs.existsSync(dir), false);
+    assert.equal(fs.readFileSync(path.join(sibling, 'history.jsonl'), 'utf8'), 'transcript');
+});
+
 async function managedInstallation(t, behavior, { manualPi = false, staleLock = false } = {}) {
     const namespace = ['-Urpf', '--mount-proc'];
     if (spawnSync('/usr/bin/unshare', [...namespace, '/usr/bin/true']).status !== 0) {

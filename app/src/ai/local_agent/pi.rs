@@ -17,11 +17,10 @@ use version_compare::Cmp;
 
 use super::proxy::ModelProxy;
 use super::wsl::GuestProcessScope;
-use super::{ExecutionBinding, ModelConfig, Problem, updates};
+use super::{ExecutionBinding, ModelConfig, Problem, updates, windows_session};
 
 const PROVIDER: &str = "warp-local";
 const RPC_TIMEOUT: Duration = Duration::from_secs(12);
-const SESSION_FILE: &str = "history.jsonl";
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) enum PiEvent {
@@ -481,9 +480,12 @@ impl WindowsPi {
             return Err(Problem::WorkingDirectoryUnavailable);
         }
         let launch = Self::find(path)?;
-        let root = warp_core::paths::state_dir().join("local-agent");
-        let profiles_dir = root.join("profiles").join("windows");
-        let session_dir = root.join("sessions").join("windows").join(session);
+        let state_dir = warp_core::paths::state_dir();
+        if !state_dir.is_absolute() {
+            return Err(Problem::SessionUnavailable);
+        }
+        let profiles_dir = state_dir.join("local-agent/profiles/windows");
+        let session_dir = state_dir.join(windows_session::SESSION_ROOT).join(session);
         std::fs::create_dir_all(&profiles_dir).map_err(|_| Problem::SettingsUnavailable)?;
         if !resume {
             std::fs::create_dir_all(&session_dir).map_err(|_| Problem::SessionUnavailable)?;
@@ -499,7 +501,7 @@ impl WindowsPi {
             std::fs::TryLockError::WouldBlock => Problem::SessionBusy,
             std::fs::TryLockError::Error(_) => Problem::SessionUnavailable,
         })?;
-        let session_file = session_dir.join(SESSION_FILE);
+        let session_file = session_dir.join(windows_session::HISTORY_FILE);
         match std::fs::symlink_metadata(&session_file) {
             Ok(metadata) if metadata.is_file() && (!resume || metadata.len() != 0) => {}
             Err(error) if !resume && error.kind() == io::ErrorKind::NotFound => {

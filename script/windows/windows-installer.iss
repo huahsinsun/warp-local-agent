@@ -45,6 +45,11 @@
   "Unknown")))))
 #define AppMutexName "Local\Warp" + ChannelPascalCase + "_SingleInstance"
 #endif
+#if ReleaseChannel == "oss"
+#define AppMutexList AppMutexName + ",Local\WarpOssAccountless_SingleInstance"
+#else
+#define AppMutexList AppMutexName
+#endif
 
 
 [Setup]
@@ -209,7 +214,7 @@ begin
   if IsBackgroundUpdate() then
     Result := ''
   else
-    Result := '{#AppMutexName}';
+    Result := '{#AppMutexList}';
 end;
 #endif
 
@@ -235,12 +240,12 @@ begin
     begin
       Log('Background update: waiting for Warp to exit (mutex: {#AppMutexName})...');
       WaitCounter := 0;
-      while CheckForMutexes('{#AppMutexName}') and (WaitCounter < 30) do
+      while CheckForMutexes('{#AppMutexList}') and (WaitCounter < 30) do
       begin
         Sleep(500);
         WaitCounter := WaitCounter + 1;
       end;
-      if CheckForMutexes('{#AppMutexName}') then
+      if CheckForMutexes('{#AppMutexList}') then
       begin
         Log('Warp mutex still held after timeout; force-killing remaining processes.');
         { Kill by image name. {#MyAppExeName} (e.g. warp.exe, dev.exe) is unique

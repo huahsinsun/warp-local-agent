@@ -57,6 +57,8 @@ use crate::terminal::view::blocklist_filter;
 use crate::ui_components::icons::Icon;
 
 mod conversation_loader;
+#[cfg(windows)]
+mod local_agent_deletion;
 pub use conversation_loader::{
     CLIAgentConversation, CloudConversationData,
     convert_persisted_conversation_to_ai_conversation_with_metadata, load_conversation_from_server,
@@ -1863,7 +1865,7 @@ impl BlocklistAIHistoryModel {
         if let Err(e) = sqlite_sender.send(ModelEvent::UpdateMultiAgentConversation {
             conversation_id: forked_conversation_id.to_string(),
             updated_tasks: updated_tasks_with_new_ids.clone(),
-            conversation_data: conversation_data.clone(),
+            conversation_data: Box::new(conversation_data.clone()),
             committed: None,
         }) {
             return Err(anyhow!("Failed to persist forked conversation: {e:?}."));
@@ -2045,7 +2047,7 @@ impl BlocklistAIHistoryModel {
         if let Err(e) = sqlite_sender.send(ModelEvent::UpdateMultiAgentConversation {
             conversation_id: forked_conversation_id.to_string(),
             updated_tasks: updated_tasks_with_new_ids.clone(),
-            conversation_data: conversation_data.clone(),
+            conversation_data: Box::new(conversation_data.clone()),
             committed: None,
         }) {
             return Err(anyhow!(
@@ -2360,18 +2362,7 @@ impl BlocklistAIHistoryModel {
         terminal_surface_id: Option<EntityId>,
         ctx: &mut ModelContext<Self>,
     ) {
-        let conversation_title = self
-            .conversations_by_id
-            .get(&conversation_id)
-            .and_then(|c| c.title().map(|t| t.to_string()));
-        // Capture the run_id BEFORE the in-memory record is dropped so it
-        // can be forwarded on the DeletedConversation event.
-        let run_id = self
-            .conversations_by_id
-            .get(&conversation_id)
-            .and_then(|c| c.run_id());
-
-        self.remove_conversation_from_memory(conversation_id, terminal_surface_id, ctx);
+        self.finish_conversation_deletion(conversation_id, terminal_surface_id, ctx);
 
         // Delete persisted conversation from sqlite.
         let model_event_sender = GlobalResourceHandlesProvider::as_ref(ctx)
@@ -2402,7 +2393,18 @@ impl BlocklistAIHistoryModel {
             },
             |_, _, _| {},
         );
+    }
 
+    pub(crate) fn finish_conversation_deletion(
+        &mut self,
+        conversation_id: AIConversationId,
+        terminal_surface_id: Option<EntityId>,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        let conversation = self.conversations_by_id.get(&conversation_id);
+        let conversation_title = conversation.and_then(AIConversation::title);
+        let run_id = conversation.and_then(|c| c.run_id());
+        self.remove_conversation_from_memory(conversation_id, terminal_surface_id, ctx);
         // Only emit the event if we have a terminal_surface_id, since the event is
         // filtered by terminal_surface_id in handlers.
         if let Some(terminal_surface_id) = terminal_surface_id {
